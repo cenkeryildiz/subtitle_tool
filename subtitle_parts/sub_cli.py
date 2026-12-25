@@ -135,7 +135,7 @@ def _ask_file(msg, extensions, setting, optional=False):
 # ----------------------------- shared steps -----------------------------
 
 def _language_name(code):
-    return media.LANGUAGE_NAMES.get(code, code or "unknown language")
+    return media.LANGUAGE_NAMES.get(code, code or "Unknown language")
 
 
 def _language(path, cues):
@@ -304,6 +304,72 @@ def _prepare(path, info, sound, full=True):
     return cues or None, language
 
 
+def _picked(answer, count):
+    """'1,3' or '1-3 5' to positions counted from 0; None when it makes no sense."""
+    if answer == "":
+        return list(range(count))
+    if answer == "0":
+        return []
+    picked = set()
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*-\s*", "-", answer).strip(",; ")):
+        ends = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not ends:
+            return None
+        first, last = int(ends[1]), int(ends[2] or ends[1])
+        if not 1 <= first <= last <= count:
+            return None
+        picked.update(range(first - 1, last))
+    return sorted(picked)
+
+
+def _choose(info, output, new, texts, languages, before=None):
+    """Let the user pick the subtitles to keep: (new ones, track indexes), or None if cancelled.
+
+    new is [(cues, language)]. before remembers the answers in folder mode, so
+    the same languages are not asked about again for every episode.
+    """
+    old = info["subtitle"] if cfg.KEEP_EXISTING_SUBTITLES else []
+    if output.suffix.lower() == ".mp4":
+        old = [t for t in old if t["codec"] in media.TEXT_SUBTITLES]        # MP4 cannot hold the others
+    keep_all = None if cfg.KEEP_EXISTING_SUBTITLES else []
+    if not cfg.ASK_WHICH_SUBTITLES or len(new) + len(old) < 2:
+        return new, keep_all
+
+    rows = [(_language_name(language), "new, timing checked", ("new", n)) for n, (_, language) in enumerate(new)]
+    for t in old:
+        language = languages.get(t["index"], t["language"])
+        about = t["title"]
+        if not language and t["index"] in texts:        # no name to show: let the user recognise the text
+            cues = timing.parse_srt(texts[t["index"]])
+            about = f'"{" ".join(cues[len(cues) // 2][2].split())[:50]}"' if cues else "empty"
+        rows.append((_language_name(language), about, ("old", t["index"])))
+    rows.sort(key=lambda r: (r[0] == _language_name(None), r[0].lower(), r[2][0] == "old", r[1].lower()))
+
+    known = [(name, "" if name == _language_name(None) else about) for name, about, _ in rows]
+    if before and all(k in before for k in known):
+        picked = [n for n, k in enumerate(known) if before[k]]
+        print("  Keeping, as you chose before: " + (", ".join(rows[n][0] for n in picked) or "none"))
+    else:
+        print("\n  Subtitles for the new video:")
+        for n, (name, about, _) in enumerate(rows, 1):
+            print(f"    {n:2}. {name}{f'  ({about})' if about else ''}")
+        while True:
+            answer = _prompt("  Which ones to keep? (for example 1,2 or 1-3; Enter = all, 0 = none): ")
+            if answer is None:
+                return None
+            picked = _picked(answer, len(rows))
+            if picked is not None:
+                break
+            print(f"  Warning: type numbers from 1 to {len(rows)}, separated by commas.")
+    if before is not None:
+        for n, k in enumerate(known):
+            before[k] = n in picked
+    if len(picked) == len(rows):
+        return new, keep_all
+    ids = [rows[n][2] for n in picked]
+    return [new[n] for kind, n in ids if kind == "new"], [n for kind, n in ids if kind == "old"]
+
+
 def _write(info, output, *args):
     print("  Writing the new video...")
     path, notes = media.write_video(info, output, *args)
@@ -343,11 +409,17 @@ def add_subtitles():
         return
     texts, languages, labels = _inside(info)
     if _already_fits(texts, languages, language, sound):
-        answer = _prompt(f"  The video already has {_language_name(language)} subtitles that fit. Add these too? (y/n): ")
-        if answer is None or answer.lower() not in ("y", "yes"):
-            print("  Nothing was written.")
-            return
-    _write(info, output, [(cues, language)], cfg.KEEP_EXISTING_SUBTITLES, labels)
+        print(f"  Note: the video already has {_language_name(language)} subtitles that fit.")
+        if not cfg.ASK_WHICH_SUBTITLES:
+            answer = _prompt("  Add these too? (y/n): ")
+            if answer is None or answer.lower() not in ("y", "yes"):
+                print("  Nothing was written.")
+                return
+    chosen = _choose(info, output, [(cues, language)], texts, languages)
+    if chosen is None:
+        print("  Nothing was written.")
+        return
+    _write(info, output, *chosen, labels)
 
 
 def check_timing():
@@ -396,14 +468,17 @@ def do_folder():
         return
     files = _files(folder)
     subtitles = [f for f in _files(subtitle_folder or folder) if f.suffix.lower() in cfg.SUBTITLE_EXTS]
-    summary = []
+    summary, before = [], {}
     for video in (f for f in files if f.suffix.lower() in cfg.VIDEO_EXTS):
         own = [s for s in subtitles if s.stem == video.stem or s.name.startswith(video.stem + ".")]
         if not own:
             summary.append((video.name, f"no subtitle file found; expected a name like {video.stem}.en.srt"))
             continue
         try:
-            summary.append((video.name, _do_one(video, own)))
+            result = _do_one(video, own, before)
+            summary.append((video.name, result or "stopped by you"))
+            if not result:
+                break
         except (media.MediaError, OSError) as e:
             summary.append((video.name, f"skipped: {_show_problem(e)}"))
     print("\nSummary" if summary else f"\nNo videos in {folder}. Looked for: {', '.join(sorted(cfg.VIDEO_EXTS))}.")
@@ -411,7 +486,8 @@ def do_folder():
         print(f"  {name}: {result}")
 
 
-def _do_one(video, own):
+def _do_one(video, own, before):
+    """One movie of a folder: the result in words, or None when the user cancelled."""
     if _edited_name(video).exists():
         return "skipped: already done earlier"
     info, sound = _open(video)
@@ -425,7 +501,10 @@ def _do_one(video, own):
             good.append((cues, language))
     if not good:
         return "nothing to add"
-    _write(info, _edited_name(video), good, cfg.KEEP_EXISTING_SUBTITLES, labels)
+    chosen = _choose(info, _edited_name(video), good, texts, languages, before)
+    if chosen is None:
+        return None
+    _write(info, _edited_name(video), *chosen, labels)
     return f"saved as {_edited_name(video).name}"
 
 
@@ -437,7 +516,13 @@ def convert():
     target = ".mp4" if video.suffix.lower() == ".mkv" else ".mkv"
     print(f"\n{video.name}: converting to {target[1:].upper()}")
     info = media.inspect(video)
-    _write(info, _output(video, video.stem + target), (), True, _inside(info)[2])
+    output = _output(video, video.stem + target)
+    texts, languages, labels = _inside(info)
+    chosen = _choose(info, output, [], texts, languages)
+    if chosen is None:
+        print("  Nothing was written.")
+        return
+    _write(info, output, *chosen, labels)
 
 
 def main():

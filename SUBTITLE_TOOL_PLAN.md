@@ -30,6 +30,16 @@ Run with: `conda activate myproject`, then `python Config_Subtitles.py`.
 ### What options 1 and 2 show
 A report for the subtitle file: the verdict first (green, yellow or red), then the movie, the subtitles with the time of their last line, what is wrong in words, how strong the match is, and the error left in each section of the film. When the error changes during the film, it also lists the shift found in each part. Folder mode and tracks inside a video get one line each.
 
+### Choosing which subtitles to keep
+Before options 1, 3 and 4 write a video, they list the subtitles it can have, in alphabetical order by language, and ask which to keep: `1,2`, `1-3`, Enter for all, `0` for none, `q` to stop.
+
+- New subtitles are listed only after their timing was accepted, and are marked `new, timing checked`. Tracks already inside the video are listed without a timing check; option 2 checks those.
+- Tracks MP4 cannot hold are not listed when the new video is an MP4.
+- A track without a recognised language comes last, with a line of its text.
+- In a folder, the answer is remembered. The tool asks again only when an episode has a subtitle that was not listed before.
+- With only one subtitle there is nothing to choose, so it does not ask.
+- `ASK_WHICH_SUBTITLES = False` turns this off.
+
 ### Which format to choose
 - **MKV** is the default. VLC plays it, and it holds every subtitle type.
 - **MP4** is for Apple's own apps (Photos, Files, TV). It cannot hold picture-based subtitles (PGS, VobSub).
@@ -50,6 +60,7 @@ These come first in the file. `None` means the tool asks when it runs. A path th
 | Setting | Default | Meaning |
 |---|---|---|
 | `OUTPUT_FORMAT` | `"mkv"` | format written by options 1 and 3 |
+| `ASK_WHICH_SUBTITLES` | `True` | list the subtitles and ask which to keep; `False` keeps them all |
 | `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video |
 | `NAME_UNLABELLED_TRACKS` | `True` | write the language on tracks that have none |
 | `FALLBACK_LANGUAGE` | `"eng"` | used when neither the file name nor the text shows the language |
@@ -192,7 +203,7 @@ All commands run in the project folder, in the `myproject` conda environment.
 - adding a package, changing or deleting an original, committing or pushing.
 
 ## Results (26 December 2026)
-- `python -m pytest -q tests`: 41 passed. Covers small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
+- `python -m pytest -q tests`: 44 passed. Covers choosing subtitles, small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
 - Option 2 on real movies: 2001 fits within 0.12 s; both Harry Potter episodes fit on all 42 tracks.
 - Option 1 on Dune with its original wrong timing recreated: found 23.976/25 and -0.52 s (by hand: -0.50 s).
 - Dune's subtitles against Harry Potter S01E01: `no reliable match`, as they should be.
@@ -200,6 +211,8 @@ All commands run in the project folder, in the `myproject` conda environment.
 - Cost: 26 to 30 s per movie and under 300 MB of memory (budget 60 s, 500 MB).
 
 - Where the time goes (Dune, 2:28:56): ffmpeg decoding the sound about 18 s, all numpy work about 2.5 s, everything else under 1 s. A faster maths package would save 2 s at most. scipy's FFT was no faster, and neither was Apple's audio decoder (5.0 s against 4.2 s for 30 minutes).
+
+- Choosing 3 of 42 tracks on both Harry Potter episodes, one with and one without language names: the new files held exactly those three.
 
 ### Changing shifts, different cuts and lengths, on four real films
 Correct subtitles were broken on purpose; cases with scenes or cuts three times per film, at different places. "Right" means within 0.3 s.

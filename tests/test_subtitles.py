@@ -23,6 +23,8 @@ def no_saved_paths(monkeypatch):
     for name in ("MOVIE_FILE", "SUBTITLE_FILE", "MOVIE_FOLDER", "SUBTITLE_FOLDER", "OUTPUT_DIR"):
         monkeypatch.setattr(cfg, name, None)
     monkeypatch.setattr(cfg, "OUTPUT_FORMAT", "mkv")
+    monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", False)
+    monkeypatch.setattr(cfg, "KEEP_EXISTING_SUBTITLES", True)
 
 
 def lines(seed, count=120):
@@ -353,6 +355,49 @@ def test_old_console_does_not_stop_the_report(sound, monkeypatch, encoding):
     cli.report({"path": Path("İyi 日本.mkv"), "duration": LENGTH}, Path("a.srt"), "eng", cues, timing.measure(cues, sound))
     screen.flush()
     assert b"? ok" in screen.buffer.getvalue()
+
+
+def test_picking_numbers():
+    assert cli._picked("", 3) == [0, 1, 2] and cli._picked("0", 3) == []
+    assert cli._picked("1,3", 3) == cli._picked(" 3 1 ", 3) == cli._picked("1, 3,", 3) == [0, 2]
+    assert cli._picked("1 - 3", 3) == [0, 1, 2]
+    assert all(cli._picked(bad, 3) is None for bad in ("4", "0,1", "a", "3-1", "1,,x", "-1"))
+
+
+def test_choosing_subtitles(movie, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", True)
+    good = [(c, "") for c in ("tur", "fra", "", "eng")]
+    many = tmp_path / "a.mkv"
+    media.write_video(media.inspect(movie), many, [(lines(1), code or "und") for code, _ in good])
+    srt = tmp_path / "a.de.srt"
+    srt.write_text(timing.format_srt(lines(1)))
+    kept = lambda name: [t["language"] for t in media.inspect(tmp_path / name)["subtitle"]]
+
+    said = said_by(monkeypatch, capsys, 1, many, srt, "9", "2,5")       # 9 is not in the list: asked again
+    order = [line.split(".")[1].split("(")[0].strip() for line in said.splitlines() if line.strip()[:2] in
+             ("1.", "2.", "3.", "4.", "5.")][-5:]
+    # Alphabetical; the unlabelled track is recognised from its text.
+    assert order == ["English", "English", "French", "German", "Turkish"] and "numbers from 1 to 5" in said
+    assert len(kept("edited_a.mkv")) == 2 and "tur" in kept("edited_a.mkv")
+
+    said_by(monkeypatch, capsys, 4, many, "3")
+    assert kept("a.mp4") == ["fra"]
+    said_by(monkeypatch, capsys, 4, many, "0")
+    assert kept("a (2).mp4") == []
+    before = sorted(tmp_path.iterdir())
+    assert "Nothing was written" in said_by(monkeypatch, capsys, 4, many, "q")
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_choice_is_remembered_in_a_folder(movie, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", True)
+    for name in ("e1", "e2"):
+        media.write_video(media.inspect(movie), tmp_path / f"{name}.mkv", [(lines(1), "tur"), (lines(1), "fra")])
+        (tmp_path / f"{name}.en.srt").write_text(timing.format_srt(undo(lines(1), 1, -3)))
+    said = said_by(monkeypatch, capsys, 3, tmp_path, "1,3")             # asked once, for the first episode
+    assert "as you chose before: English, Turkish" in said
+    for name in ("e1", "e2"):
+        assert [t["language"] for t in media.inspect(tmp_path / f"edited_{name}.mkv")["subtitle"]] == ["eng", "tur"]
 
 
 def test_failure_leaves_nothing(movie, tmp_path, monkeypatch, capsys):

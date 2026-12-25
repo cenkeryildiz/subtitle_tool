@@ -19,11 +19,17 @@ from subtitle_parts import sub_timing
 TEXT_SUBTITLES = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 MP4_VIDEO = {"h264", "hevc", "av1", "mpeg4"}
 MP4_AUDIO = {"aac", "ac3", "eac3", "mp3", "alac"}
-LANGUAGE_NAMES = {"eng": "English", "tur": "Turkish", "deu": "German",
-                  "fra": "French", "spa": "Spanish", "ita": "Italian"}
-# Short codes, and the older three-letter spellings Matroska files use.
-_CODES = {"en": "eng", "english": "eng", "tr": "tur", "turkish": "tur", "de": "deu", "ger": "deu",
-          "fr": "fra", "fre": "fra", "es": "spa", "it": "ita"}
+# Three-letter code, two-letter code, name, and the older spelling Matroska files use where it differs.
+_LANGUAGES = [line.split() for line in """
+    ara ar Arabic|bul bg Bulgarian|cat ca Catalan|ces cs Czech cze|dan da Danish|deu de German ger|ell el Greek gre
+    eng en English|est et Estonian|fas fa Persian per|fin fi Finnish|fra fr French fre|glg gl Galician|heb he Hebrew
+    hin hi Hindi|hrv hr Croatian|hun hu Hungarian|ind id Indonesian|isl is Icelandic ice|ita it Italian|jpn ja Japanese
+    kor ko Korean|lav lv Latvian|lit lt Lithuanian|mkd mk Macedonian mac|mon mn Mongolian|msa ms Malay may
+    nld nl Dutch dut|nob nb Norwegian|nor no Norwegian|pol pl Polish|por pt Portuguese|ron ro Romanian rum
+    rus ru Russian|slk sk Slovak slo|slv sl Slovenian|spa es Spanish|srp sr Serbian|swe sv Swedish|tha th Thai
+    tur tr Turkish|ukr uk Ukrainian|vie vi Vietnamese|zho zh Chinese chi""".replace("\n", "|").split("|") if line.strip()]
+LANGUAGE_NAMES = {code: name for code, _, name, *_ in _LANGUAGES}
+_CODES = {other.lower(): code for code, *others in _LANGUAGES for other in others}
 
 
 class MediaError(Exception):
@@ -215,15 +221,16 @@ def free_name(path):
     return candidate
 
 
-def write_video(info, output, new_subtitles=(), keep_existing=True, labels=None):
+def write_video(info, output, new_subtitles=(), keep=None, labels=None):
     """Write a new video beside nothing else; returns (path, notes for the user).
 
-    new_subtitles is [(cues, language)]; they come first and the first is shown
-    by default. labels is {track index: language} for tracks that have none.
+    new_subtitles is [(cues, language)]; they come first. keep lists the track
+    indexes to keep from the video, None for all. When either is given, the first
+    subtitle is the one shown by default. labels is {track index: language} for tracks that have none.
     """
     output, labels, notes = Path(output), labels or {}, []
     mp4 = output.suffix.lower() == ".mp4"
-    kept = info["subtitle"] if keep_existing else []
+    kept = [t for t in info["subtitle"] if keep is None or t["index"] in keep]
     if mp4:
         bad = [v["codec"] for v in info["video"] if v["codec"] not in MP4_VIDEO]
         if bad:
@@ -269,8 +276,8 @@ def write_video(info, output, new_subtitles=(), keep_existing=True, labels=None)
                 codecs += [f"-c:s:{n}", "srt"]
             if t["index"] in labels:
                 codecs += [f"-metadata:s:s:{n}", f"language={labels[t['index']]}"]
-            if new_subtitles:
-                codecs += [f"-disposition:s:{n}", "-default"]
+            if new_subtitles or keep is not None:
+                codecs += [f"-disposition:s:{n}", "+default" if n == 0 else "-default"]
         if mp4:
             codecs += ["-c:s", "mov_text", "-movflags", "+faststart"]
         elif info["path"].suffix.lower() == ".mkv":
