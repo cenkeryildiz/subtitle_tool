@@ -1,0 +1,413 @@
+"""
+The terminal front end: the menu, every question and every message.
+"""
+
+import codecs
+import os
+import re
+import sys
+from pathlib import Path
+
+import Config_Subtitles as cfg
+from subtitle_parts import sub_media as media
+from subtitle_parts import sub_timing as timing
+
+SPEEDS = {timing.FILM / timing.PAL: "made for 23.976 fps, video runs at 25", 24 / timing.PAL: "made for 24 fps, video runs at 25",
+          timing.PAL / timing.FILM: "made for 25 fps, video runs at 23.976", timing.PAL / 24: "made for 25 fps, video runs at 24",
+          timing.FILM / 24: "made for 23.976 fps, video runs at 24", 24 / timing.FILM: "made for 24 fps, video runs at 23.976"}
+
+
+# ----------------------------- problems -----------------------------
+
+def _show_problem(error):
+    """Print a problem and what to do about it; returns the problem in one line."""
+    if isinstance(error, OSError):
+        error = media.explain_os(error)
+    print(f"\n  Problem: {error}")
+    if error.fix:
+        print(f"  What to do: {error.fix}")
+    return str(error)
+
+
+def _check_settings():
+    """Catch typing mistakes in Config_Subtitles.py before any work starts."""
+    where = " in Config_Subtitles.py"
+    if cfg.OUTPUT_FORMAT not in ("mkv", "mp4"):
+        raise media.MediaError(f"OUTPUT_FORMAT{where} is {cfg.OUTPUT_FORMAT!r}.", 'Set it to "mkv" or "mp4".')
+    try:
+        codecs.lookup(cfg.FALLBACK_ENCODING)
+    except (LookupError, TypeError):
+        raise media.MediaError(f"FALLBACK_ENCODING{where} is not a known encoding: {cfg.FALLBACK_ENCODING!r}.",
+                               'Use "cp1254" for Turkish or "cp1252" for Western European files.') from None
+    if not re.fullmatch("[a-z]{3}", str(cfg.FALLBACK_LANGUAGE)):
+        raise media.MediaError(f"FALLBACK_LANGUAGE{where} is {cfg.FALLBACK_LANGUAGE!r}.",
+                               'Use a three-letter code, such as "eng" or "tur".')
+
+
+def _wrong_file(path, extensions):
+    """Why this path cannot be used, or None when it can."""
+    wanted = ", ".join(sorted(extensions))
+    kind = path.suffix.lower()
+    if not path.exists():
+        if not path.parent.exists():
+            return f"The folder {path.parent} does not exist."
+        return f"There is no file called {path.name} in {path.parent}. Check the name, or drag the file in."
+    if path.is_dir():
+        return f"{path.name} is a folder, but one file is needed here. Option 3 handles folders."
+    if kind in extensions:
+        return None
+    if kind in (".crdownload", ".part", ".download"):
+        return f"{path.name} has not finished downloading. Wait for it to finish."
+    if kind in (".sub", ".idx", ".sup"):
+        return f"{path.name} holds pictures of text, or a format this tool cannot read. Look for an .srt version."
+    if kind in (".zip", ".rar", ".7z", ".gz"):
+        return f"{path.name} is compressed. Unpack it and use the file inside."
+    if kind in cfg.VIDEO_EXTS | cfg.SUBTITLE_EXTS:
+        return f"{path.name} is a {'video' if kind in cfg.VIDEO_EXTS else 'subtitle file'}, but this needs one of: {wanted}."
+    return f"{path.name} is not a supported type. This needs one of: {wanted}."
+
+
+def _wrong_folder(path):
+    if not path.exists():
+        return f"The folder {path} does not exist. Check the name, and that its disk is connected."
+    return None if path.is_dir() else f"{path.name} is a file, but a folder is needed here."
+
+
+# ----------------------------- questions -----------------------------
+
+def _prompt(msg):
+    """input() with a typed cancel command; None means the user cancelled."""
+    try:
+        val = input(msg)
+    except (KeyboardInterrupt, EOFError):
+        val = "q"
+        print()
+    if val.strip().lower() in cfg.CANCEL_WORDS:
+        print("Cancelled.")
+        return None
+    return val.strip()
+
+
+def clean_path(raw):
+    """A typed, pasted or dragged path. Dragging into a Mac terminal writes '\\ ' for a space.
+
+    That is undone only on a Mac: on Windows the backslash separates folders.
+    """
+    raw = raw.strip()
+    if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "'\"":
+        raw = raw[1:-1]
+    path = Path(raw).expanduser()
+    if not path.exists():
+        path = Path(os.path.expandvars(raw)).expanduser()       # %USERPROFILE%, $HOME
+    if not media.WINDOWS and not path.exists():
+        path = Path(re.sub(r"\\(.)", r"\1", raw)).expanduser()
+    return path.absolute()
+
+
+def _from_settings(name, whats_wrong):
+    """The path set in Config_Subtitles.py, or None (not set, or not usable) to ask instead."""
+    value = getattr(cfg, name)
+    if not value:
+        return None
+    path = clean_path(str(value))
+    wrong = whats_wrong(path)
+    if not wrong:
+        print(f"{name}: {path}")
+        return path
+    print(f"Warning: {name} in Config_Subtitles.py is not usable. {wrong}")
+    return None
+
+
+def _ask_file(msg, extensions, setting, optional=False):
+    """A path from the settings or the user, None if cancelled, or "" if skipped."""
+    if path := _from_settings(setting, lambda p: _wrong_file(p, extensions)):
+        return path
+    while True:
+        raw = _prompt(msg)
+        if raw is None or (optional and raw == ""):
+            return raw
+        wrong = _wrong_file(clean_path(raw), extensions) if raw else "Type or drag in a file, or type q to stop."
+        if not wrong:
+            return clean_path(raw)
+        print(f"Warning: {wrong}")
+
+
+# ----------------------------- shared steps -----------------------------
+
+def _language_name(code):
+    return media.LANGUAGE_NAMES.get(code, code or "unknown language")
+
+
+def _language(path, cues):
+    """From the file name (Movie.en.srt), else the text, else the setting."""
+    ending = path.stem.rpartition(".")[2].lower()
+    known = media.language_code(ending)
+    if known in media.LANGUAGE_NAMES:
+        return known
+    return timing.language_of("\n".join(t for _, _, t in cues)) or cfg.FALLBACK_LANGUAGE
+
+
+def describe(match):
+    if match.verdict == "fits":
+        return f"fits the speech (within {max(abs(match.shift), 0.05):.2f} s)"
+    if match.verdict == "different cut":
+        return "belongs to a different cut of this movie; one correction cannot fix it"
+    if match.verdict == "no match":
+        return "no reliable match with the speech; probably for another movie or episode"
+    if match.verdict == "too few lines":
+        return f"has fewer than {timing.MIN_LINES} spoken lines, too few to judge the timing"
+    return "can be corrected: " + _problem(match)
+
+
+def _problem(match):
+    parts = [SPEEDS[match.ratio]] if match.ratio != 1 else []
+    if abs(match.shift) >= 0.05:
+        parts.append(f"{abs(match.shift):.2f} s too {'early' if match.shift > 0 else 'late'}")
+    return ", ".join(parts)
+
+
+ADVICE = {
+    "different cut": "look for subtitles made for this exact release (compare the full file names)",
+    "no match": "check the title, season and episode; subtitles more than 2 minutes off are not matched either",
+    "too few lines": "use the complete subtitle file, not a 'forced' one with only foreign-language lines",
+}
+
+
+def _clock(seconds):
+    return f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
+
+
+def report(info, path, language, cues, match):
+    """The full result for one subtitle file: verdict first, then what supports it."""
+    title, colour = {"fits": ("FITS", 32), "fixable": ("CAN BE CORRECTED", 33),
+                     "different cut": ("DIFFERENT CUT", 31), "no match": ("NO MATCH", 31),
+                     "too few lines": ("TOO FEW LINES", 31)}[match.verdict]
+    if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+        title = f"\033[1;{colour}m{title}\033[0m"
+    last = cues[-1][0] / 1000
+    if match.verdict == "fixable":
+        last = last * match.ratio + match.shift
+    print(f"\n  {title}\n")
+    print(f"  Video      {info['path'].name} ({_clock(info['duration'])})")
+    print(f"  Subtitles  {path.name} ({_language_name(language)}), last line at {_clock(last)}")
+    if match.verdict in ADVICE:
+        print(f"  Problem    {describe(match)}")
+        print(f"  What to do {ADVICE[match.verdict]}")
+    else:
+        if match.verdict == "fixable":
+            print(f"  Problem    {_problem(match)}")
+        print(f"  Match      {'strong' if match.score >= 0.3 else 'good enough'} ({match.score:.2f})")
+    if match.sections:
+        print("\n  Timing by section:" if match.verdict == "fits" else "\n  After correction:")
+        for start, end, error, state in match.sections:
+            mark = {"ok": "✓ ok", "wrong": "✗ off", "unclear": "?  too little clear speech to tell"}[state]
+            print(f"    {_clock(start)} - {_clock(end)}  {error:+7.2f} s  {mark}")
+    print()
+
+
+def _open(video):
+    print(f"\n{video.name}\n  Reading the sound (up to a minute for a long movie)...")
+    info = media.inspect(video)
+    return info, media.loudness(info)
+
+
+def _inside(info):
+    """Text tracks inside the video: (srt text by index, language by index, new labels)."""
+    texts = media.read_tracks(info, media.text_tracks(info))
+    languages, labels = {}, {}
+    for t in media.text_tracks(info):
+        languages[t["index"]] = t["language"] or timing.language_of(texts[t["index"]])
+        if not t["language"] and languages[t["index"]] and cfg.NAME_UNLABELLED_TRACKS:
+            labels[t["index"]] = languages[t["index"]]
+    return texts, languages, labels
+
+
+def _already_fits(texts, languages, wanted, sound):
+    return any(languages[i] == wanted and timing.measure(timing.parse_srt(text), sound).verdict == "fits"
+               for i, text in texts.items())
+
+
+def _prepare(path, info, sound, full=True):
+    """Measure one subtitle file and show the result: (corrected cues or None, language)."""
+    cues = media.load_cues(path)
+    language = _language(path, cues)
+    match = timing.measure(cues, sound)
+    if full:
+        report(info, path, language, cues, match)
+    else:
+        print(f"  {path.name} ({_language_name(language)}): {describe(match)}")
+    if match.verdict not in ("fits", "fixable"):
+        return None, language
+    if match.verdict == "fixable":
+        cues = timing.retime(cues, match)
+    if cues[-1][1] / 1000 < 0.6 * info["duration"]:
+        print(f"  Warning: these subtitles stop at {timing._stamp(cues[-1][1])[:8]}, long before the movie ends.")
+    return cues, language
+
+
+def _write(info, output, *args):
+    print("  Writing the new video...")
+    path, notes = media.write_video(info, output, *args)
+    for note in notes:
+        print(f"  Note: {note}")
+    print(f"  Saved: {path}")
+
+
+def _output(video, name):
+    """Where a new video goes: OUTPUT_DIR, or beside the original."""
+    folder = clean_path(str(cfg.OUTPUT_DIR)) if cfg.OUTPUT_DIR else video.parent
+    if not folder.is_dir():
+        raise media.MediaError(f"OUTPUT_DIR in Config_Subtitles.py is not usable. {_wrong_folder(folder)}",
+                               "Create the folder, correct the path, or set OUTPUT_DIR = None.")
+    return folder / name
+
+
+def _edited_name(video):
+    return _output(video, f"edited_{video.stem}.{cfg.OUTPUT_FORMAT}")
+
+
+# ----------------------------- the four options -----------------------------
+
+def add_subtitles():
+    print("\n--- Add subtitles to a video ---")
+    video = _ask_file("Video: ", cfg.VIDEO_EXTS, "MOVIE_FILE")
+    if video is None:
+        return
+    subtitle = _ask_file("Subtitle file: ", cfg.SUBTITLE_EXTS, "SUBTITLE_FILE")
+    if subtitle is None:
+        return
+    output = _edited_name(video)
+    info, sound = _open(video)
+    cues, language = _prepare(subtitle, info, sound)
+    if cues is None:
+        print("  Nothing was written.")
+        return
+    texts, languages, labels = _inside(info)
+    if _already_fits(texts, languages, language, sound):
+        answer = _prompt(f"  The video already has {_language_name(language)} subtitles that fit. Add these too? (y/n): ")
+        if answer is None or answer.lower() not in ("y", "yes"):
+            print("  Nothing was written.")
+            return
+    _write(info, output, [(cues, language)], cfg.KEEP_EXISTING_SUBTITLES, labels)
+
+
+def check_timing():
+    print("\n--- Check subtitle timing ---")
+    video = _ask_file("Video: ", cfg.VIDEO_EXTS, "MOVIE_FILE")
+    if video is None:
+        return
+    subtitle = _ask_file("Subtitle file (press Enter to check the ones inside the video): ",
+                         cfg.SUBTITLE_EXTS, "SUBTITLE_FILE", optional=True)
+    if subtitle is None:
+        return
+    info, sound = _open(video)
+    if subtitle:
+        _prepare(subtitle, info, sound)
+        return
+    texts, languages, _ = _inside(info)
+    for n, t in enumerate(info["subtitle"], 1):
+        if t["index"] in texts:
+            result = describe(timing.measure(timing.parse_srt(texts[t["index"]]), sound))
+        else:
+            result = "picture-based, cannot be checked"
+        title = f", {t['title']}" if t["title"] else ""
+        print(f"  Track {n} ({_language_name(languages.get(t['index'], t['language']))}{title}): {result}")
+    if not info["subtitle"]:
+        print("  There are no subtitles inside this video.")
+
+
+def _files(folder):
+    return sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith((".", "edited_")))
+
+
+def do_folder():
+    print("\n--- Do a whole folder ---")
+    folder = _from_settings("MOVIE_FOLDER", _wrong_folder)
+    while not folder:
+        raw = _prompt("Folder: ")
+        if raw is None:
+            return
+        wrong = _wrong_folder(clean_path(raw)) if raw else "Type or drag in a folder, or type q to stop."
+        if wrong:
+            print(f"Warning: {wrong}")
+        else:
+            folder = clean_path(raw)
+    subtitle_folder = _from_settings("SUBTITLE_FOLDER", _wrong_folder)
+    if cfg.SUBTITLE_FOLDER and not subtitle_folder:
+        return
+    files = _files(folder)
+    subtitles = [f for f in _files(subtitle_folder or folder) if f.suffix.lower() in cfg.SUBTITLE_EXTS]
+    summary = []
+    for video in (f for f in files if f.suffix.lower() in cfg.VIDEO_EXTS):
+        own = [s for s in subtitles if s.stem == video.stem or s.name.startswith(video.stem + ".")]
+        if not own:
+            summary.append((video.name, f"no subtitle file found; expected a name like {video.stem}.en.srt"))
+            continue
+        try:
+            summary.append((video.name, _do_one(video, own)))
+        except (media.MediaError, OSError) as e:
+            summary.append((video.name, f"skipped: {_show_problem(e)}"))
+    print("\nSummary" if summary else f"\nNo videos in {folder}. Looked for: {', '.join(sorted(cfg.VIDEO_EXTS))}.")
+    for name, result in summary:
+        print(f"  {name}: {result}")
+
+
+def _do_one(video, own):
+    if _edited_name(video).exists():
+        return "skipped: already done earlier"
+    info, sound = _open(video)
+    texts, languages, labels = _inside(info)
+    good = []
+    for path in own:
+        cues, language = _prepare(path, info, sound, full=False)
+        if cues and _already_fits(texts, languages, language, sound):
+            print(f"  Not needed: the video already has {_language_name(language)} subtitles that fit.")
+        elif cues:
+            good.append((cues, language))
+    if not good:
+        return "nothing to add"
+    _write(info, _edited_name(video), good, cfg.KEEP_EXISTING_SUBTITLES, labels)
+    return f"saved as {_edited_name(video).name}"
+
+
+def convert():
+    print("\n--- Convert MP4 / MKV ---")
+    video = _ask_file("Video: ", cfg.VIDEO_EXTS, "MOVIE_FILE")
+    if video is None:
+        return
+    target = ".mp4" if video.suffix.lower() == ".mkv" else ".mkv"
+    print(f"\n{video.name}: converting to {target[1:].upper()}")
+    info = media.inspect(video)
+    _write(info, _output(video, video.stem + target), (), True, _inside(info)[2])
+
+
+def main():
+    """Run a single task, then exit (run Config_Subtitles.py again for another)."""
+    # Older Windows consoles cannot show every character (✓, 日本); print a ? instead of stopping.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    if media.WINDOWS:
+        os.system("")       # switches on colours in the classic Windows console
+    print("\n--- Subtitle Tool ---")
+    try:
+        _check_settings()
+    except media.MediaError as e:
+        _show_problem(e)
+        return
+    print("What would you like to do?")
+    print("  1. Add subtitles to a video (timing corrected)")
+    print("  2. Check subtitle timing")
+    print("  3. Do a whole folder")
+    print("  4. Convert MP4 to MKV, or MKV to MP4")
+    options = {"1": add_subtitles, "2": check_timing, "3": do_folder, "4": convert}
+    while (choice := _prompt("Choose an option (1-4, or type 'q' or 'cancel' to exit): ")) is not None:
+        if choice in options:
+            try:
+                options[choice]()
+            except (media.MediaError, OSError) as e:
+                _show_problem(e)
+                print("  Your original files were not changed.")
+            except KeyboardInterrupt:
+                print("\nCancelled. No unfinished file was left behind.")
+            return
+        print("Invalid choice. Please choose 1, 2, 3 or 4.")
