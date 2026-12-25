@@ -85,7 +85,8 @@ Every failure prints `Problem:` (what went wrong, with the file name) and `What 
 | Settings | unknown `OUTPUT_FORMAT`, `FALLBACK_ENCODING` or `FALLBACK_LANGUAGE`, unusable path |
 | Video | empty, damaged or incomplete, no video, no sound, silent, unreadable format |
 | Subtitle file | empty, compressed, a saved web page, no subtitle lines |
-| Timing | another movie, a different cut, too few lines |
+| Timing | another movie, a different cut that cannot be repaired, too few lines |
+| Length | movie shorter than the subtitles (incomplete, or part 1 of 2); a missing beginning, middle or end, but only where people seem to be speaking; lines before the start or after the end; scenes the movie does not have |
 | Writing | not enough space (needed and free GB), folder not writable, MP4 cannot hold the format, result too short or missing tracks |
 | Computer | `numpy` or `ffmpeg` missing, access refused by macOS, disk disconnected |
 
@@ -100,7 +101,13 @@ The method was tried by hand on 25 December 2026 on four movies.
 4. Try every shift within two minutes, at each speed ratio that occurs in practice: none, 23.976/25, 24/25, 23.976/24 and their inverses. One FFT correlation per ratio does this.
 5. Accept the best result only if its score is high enough and clearly above every other shift.
 6. Split the movie into sections and measure each one again. If they disagree, the subtitles belong to a different cut.
+   Then find the best shift for every line, with a price on each change of shift, so it changes only where a scene was added or removed. The repair is used only if every piece has at least 20 lines and matches clearly, there are at most 10 pieces, and no second shift fits nearly as well.
 7. Leave timing alone when the error is under 0.25 s. Subtitles are normally written to appear slightly before or after speech.
+
+### Missing subtitles or a silent scene?
+Films often open or end without speech, so the length alone says little. The tool looks at stretches of 5 minutes or more without subtitles and counts, minute by minute, how often the sound jumps up. Speech did this 16 to 33 times a minute in the test films; silent openings, music and credits 3 to 7 times. It warns when at least 8 of those minutes sound like speech. Start and end are the 1st and 99th percentile of the lines, so a single translator's credit does not hide a missing beginning.
+
+Tested on four real films with nothing, the start, the middle or the end removed: 16 of 16 correct, including *2001* with its 26 silent minutes at the start. Less than about 8 missing minutes is not reported.
 
 ### Reference results
 
@@ -159,7 +166,6 @@ All commands run in the project folder, in the `myproject` conda environment.
 - Fix what this finds, then record results here.
 
 ## Not included
-- Repairing subtitles made for a different cut. The tool detects this and says so.
 - Downloading or translating subtitles, creating them from speech, burning them into the picture.
 - Re-encoding video. If MP4 cannot hold the video format, the tool says so and stops.
 - Reading picture-based subtitles.
@@ -168,7 +174,7 @@ All commands run in the project folder, in the `myproject` conda environment.
 - adding a package, changing or deleting an original, committing or pushing.
 
 ## Results (26 December 2026)
-- `python -m pytest -q tests`: 35 passed. Covers the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
+- `python -m pytest -q tests`: 40 passed. Covers missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
 - Option 2 on real movies: 2001 fits within 0.12 s; both Harry Potter episodes fit on all 42 tracks.
 - Option 1 on Dune with its original wrong timing recreated: found 23.976/25 and -0.52 s (by hand: -0.50 s).
 - Dune's subtitles against Harry Potter S01E01: `no reliable match`, as they should be.
@@ -177,9 +183,31 @@ All commands run in the project folder, in the `myproject` conda environment.
 
 - Where the time goes (Dune, 2:28:56): ffmpeg decoding the sound about 18 s, all numpy work about 2.5 s, everything else under 1 s. A faster maths package would save 2 s at most. scipy's FFT was no faster, and neither was Apple's audio decoder (5.0 s against 4.2 s for 30 minutes).
 
+### Different cuts and lengths, on four real films
+Correct subtitles were broken on purpose, three times per film and case. "Right" means within 0.3 s.
+
+| Case | Lines right |
+|---|---|
+| wrong speed and shift | 100% |
+| 1 scene missing from the subtitles | 98 to 100% |
+| 3 scenes missing, with or without wrong speed | 95 to 99% |
+| 2 scenes missing from the movie | 96 to 100% |
+| 8 changes | 93 to 99%; 1 of 12 refused |
+| subtitles of another film (12 pairs) | all refused |
+| half the movie, or half the subtitles | correct shift every time |
+| a quarter of the movie | correct 3 of 4; 1 refused |
+
+The matching itself takes 0.3 to 1.9 s.
+
+### Ideas from other projects
+[ffsubsync](https://github.com/smacke/ffsubsync), [alass](https://github.com/kaegi/alass) and [LAPSE](https://github.com/Schwponaco-org/lapse) were read for their approach. The idea of a price on each change of shift comes from alass. No code was copied. They recognise speech with a voice detector; this tool compares loudness, which needs no extra package.
+
 ### Known limits
 - Languages are recognised from the text only for English, Turkish, German, French, Spanish and Italian. Other unlabelled tracks stay unlabelled.
 - Styled subtitle files (`.ass`, `.ssa`, `.vtt`) lose their styling when added from a separate file. Reading `.ass` and `.vtt` was tested only on one-line samples.
-- `different cut` has been tested only on a generated movie.
+- Different cuts were tested by breaking the correct subtitles of real films, not with a real alternative cut.
+- Around each change, a few lines may be off. When the movie lacks a scene, about half of that scene's lines can remain, and up to 10 real lines were lost.
+- Timing that jumps back and forth every few dozen lines is normally refused, but 2 of 16 such artificial files were accepted while only partly right.
+- A shift of more than 2 minutes is not found.
 - Not yet run on a real Windows computer.
 - Playback on the iPhone itself has not been tested.

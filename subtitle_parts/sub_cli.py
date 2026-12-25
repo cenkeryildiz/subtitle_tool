@@ -151,7 +151,7 @@ def describe(match):
     if match.verdict == "fits":
         return f"fits the speech (within {max(abs(match.shift), 0.05):.2f} s)"
     if match.verdict == "different cut":
-        return "belongs to a different cut of this movie; one correction cannot fix it"
+        return "belongs to a different cut of this movie, with too many or too short pieces to correct"
     if match.verdict == "no match":
         return "no reliable match with the speech; probably for another movie or episode"
     if match.verdict == "too few lines":
@@ -161,7 +161,9 @@ def describe(match):
 
 def _problem(match):
     parts = [SPEEDS[match.ratio]] if match.ratio != 1 else []
-    if abs(match.shift) >= 0.05:
+    if match.pieces:
+        parts.append(f"made for a different cut, needs {len(match.pieces)} separate corrections")
+    elif abs(match.shift) >= 0.05:
         parts.append(f"{abs(match.shift):.2f} s too {'early' if match.shift > 0 else 'late'}")
     return ", ".join(parts)
 
@@ -177,6 +179,42 @@ def _clock(seconds):
     return f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
 
 
+def _fit_length(cues, duration):
+    """Leave out lines that come after the movie ends: (lines kept, notes)."""
+    notes = []
+    kept = [(a, min(b, round(duration * 1000)), t) for a, b, t in cues if a < duration * 1000 - 100]
+    lost = len(cues) - len(kept)
+    if lost > 0.1 * len(cues):
+        notes.append(f"Warning: {lost} of {len(cues)} lines come after the movie ends ({_clock(duration)}) and were left out. "
+                     "The movie file may be incomplete, or only part 1 of 2.")
+    elif lost:
+        notes.append(f"Note: {lost} lines after the end of the movie were left out.")
+    return kept, notes
+
+
+def _missing_notes(cues, sound):
+    """Warn about long stretches without subtitles, but only where people seem to be speaking."""
+    end = len(sound) / timing.RATE
+    notes = []
+    for start, stop in timing.missing_speech(cues, sound):
+        if start == 0:
+            where, why = f"before {_clock(stop)}", "The beginning of the subtitle file may be missing."
+        elif stop == end:
+            where, why = f"after {_clock(start)}", "The file is probably incomplete, or only for part 1."
+        else:
+            where, why = f"between {_clock(start)} and {_clock(stop)}", "Lines are probably missing there."
+        notes.append(f"Warning: (almost) no subtitles {where}, although people seem to be speaking. {why}")
+    return notes
+
+
+def _length_hint(cues, duration):
+    """For subtitles that do not match: lengths that differ a lot are a likely reason."""
+    last = timing.usual_span(cues)[1]
+    if 0.7 * duration < last < 1.1 * duration:
+        return ""
+    return f"the subtitles run to {_clock(last)} but the movie to {_clock(duration)}, so they are probably not for this file"
+
+
 def report(info, path, language, cues, match):
     """The full result for one subtitle file: verdict first, then what supports it."""
     title, colour = {"fits": ("FITS", 32), "fixable": ("CAN BE CORRECTED", 33),
@@ -184,14 +222,17 @@ def report(info, path, language, cues, match):
                      "too few lines": ("TOO FEW LINES", 31)}[match.verdict]
     if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
         title = f"\033[1;{colour}m{title}\033[0m"
-    last = cues[-1][0] / 1000
-    if match.verdict == "fixable":
-        last = last * match.ratio + match.shift
+    placed = timing.retime(cues, match) if match.verdict == "fixable" else cues
+    if match.verdict in ("fits", "fixable"):
+        placed = _fit_length(placed, info["duration"])[0]
+    last = placed[-1][0] / 1000
     print(f"\n  {title}\n")
     print(f"  Video      {info['path'].name} ({_clock(info['duration'])})")
     print(f"  Subtitles  {path.name} ({_language_name(language)}), last line at {_clock(last)}")
     if match.verdict in ADVICE:
         print(f"  Problem    {describe(match)}")
+        if match.verdict != "too few lines" and (hint := _length_hint(cues, info["duration"])):
+            print(f"  Lengths    {hint}")
         print(f"  What to do {ADVICE[match.verdict]}")
     else:
         if match.verdict == "fixable":
@@ -201,7 +242,7 @@ def report(info, path, language, cues, match):
         print("\n  Timing by section:" if match.verdict == "fits" else "\n  After correction:")
         for start, end, error, state in match.sections:
             mark = {"ok": "✓ ok", "wrong": "✗ off", "unclear": "?  too little clear speech to tell"}[state]
-            print(f"    {_clock(start)} - {_clock(end)}  {error:+7.2f} s  {mark}")
+            print(f"    {_clock(start)} - {_clock(min(end, info['duration']))}  {error:+7.2f} s  {mark}")
     print()
 
 
@@ -239,10 +280,16 @@ def _prepare(path, info, sound, full=True):
     if match.verdict not in ("fits", "fixable"):
         return None, language
     if match.verdict == "fixable":
+        lines = len(cues)
         cues = timing.retime(cues, match)
-    if cues[-1][1] / 1000 < 0.6 * info["duration"]:
-        print(f"  Warning: these subtitles stop at {timing._stamp(cues[-1][1])[:8]}, long before the movie ends.")
-    return cues, language
+        if match.pieces:
+            print("  Note: this repairs a different cut. A few lines around each change may still be off.")
+        if lines > len(cues):
+            print(f"  Note: {lines - len(cues)} lines left out; they belong to scenes this movie does not have.")
+    cues, notes = _fit_length(cues, info["duration"])
+    for note in notes + _missing_notes(cues, sound):
+        print(f"  {note}")
+    return cues or None, language
 
 
 def _write(info, output, *args):

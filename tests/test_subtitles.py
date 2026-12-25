@@ -71,8 +71,65 @@ def test_verdicts(sound):
     assert timing.measure(right, sound).verdict == "fits"
     assert timing.measure(lines(2), sound).verdict == "no match"
     assert timing.measure(right[:5], sound).verdict == "too few lines"
-    cut = [c if c[0] < 300_000 else (c[0] + 20_000, c[1] + 20_000, c[2]) for c in right]
-    assert timing.measure(cut, sound).verdict == "different cut"
+    restless = [(a + n // 12 % 2 * 9000, b + n // 12 % 2 * 9000, t) for n, (a, b, t) in enumerate(right)]
+    assert timing.measure(sorted(restless), sound).verdict in ("different cut", "no match")
+
+
+@pytest.mark.parametrize("ratio", [1, timing.FILM / 25])
+def test_scene_missing_from_subtitles(sound, ratio):
+    right = lines(1)
+    broken = undo([c if c[0] < 300_000 else (c[0] - 20_000, c[1] - 20_000, c[2]) for c in right], ratio, 0)
+    match = timing.measure(broken, sound)
+    assert match.verdict == "fixable" and len(match.pieces) == 2
+    off = [abs(a[0] - b[0]) > 300 for a, b in zip(timing.retime(broken, match), right)]
+    # Only lines near the change itself may be off.
+    assert sum(off) <= 8 and all(abs(a - 300_000) < 45_000 for (a, _, _), wrong in zip(right, off) if wrong)
+
+
+def test_scene_missing_from_movie(sound):
+    right = lines(1)
+    extra = [(t, t + 900, "gone") for t in range(301_000, 339_000, 2_000)]
+    broken = [c for c in right if c[0] < 300_000] + extra + [(a + 40_000, b + 40_000, t) for a, b, t in right if a >= 300_000]
+    match = timing.measure(broken, sound)
+    assert match.verdict == "fixable" and match.skip
+    fixed = timing.retime(broken, match)
+    found = {a for a, _, t in fixed if t != "gone"}
+    assert sum(any(abs(a - f) < 300 for f in found) for a, _, _ in right) >= 115
+    assert fixed == sorted(fixed, key=lambda c: c[0])
+
+
+def test_movie_and_subtitles_of_different_length(sound):
+    right = lines(1)
+    # Half a movie with whole subtitles, and the reverse, still match where both exist.
+    half = sound[:len(sound) // 2]
+    match = timing.measure(undo(right, 1, 3), half)
+    assert match.verdict == "fixable" and abs(match.shift - 3) < 0.1
+    kept, notes = cli._fit_length(right, LENGTH / 2)
+    assert kept[-1][1] <= LENGTH * 500 and "part 1 of 2" in notes[0]
+    early = [c for c in right if c[0] < 250_000]
+    assert timing.measure(early, sound).verdict == "fits"
+    assert cli._fit_length(right, LENGTH) == (right, [])
+    said = lambda cues, length: " ".join(cli._fit_length(cues, length)[1])
+    assert "1 lines after the end" in said(right + [(601_000, 602_000, "x")], LENGTH)
+    assert cli._fit_length([(700_000, 701_000, "x")], LENGTH)[0] == []
+    assert "probably not for this file" in cli._length_hint(right, 7200)
+    assert cli._length_hint(right, LENGTH) == ""
+
+
+def test_missing_lines_are_noticed_only_where_people_speak(sound, monkeypatch):
+    monkeypatch.setattr(timing, "LONG_STRETCH", 120)
+    monkeypatch.setattr(timing, "SPEAKING_MINUTES", 2)
+    right = lines(1)
+    said = lambda cues, heard=sound: " ".join(cli._missing_notes(cues, heard))
+    assert said(right) == ""
+    assert "after 0:0" in said([c for c in right if c[0] < 300_000])
+    assert "before 0:0" in said([c for c in right if c[0] > 300_000])
+    assert "between" in said([c for c in right if not 200_000 < c[0] < 400_000])
+    silent = sound.copy()
+    silent[300 * timing.RATE:] = sound.min()        # credits: nothing is missing here
+    assert said([c for c in right if c[0] < 300_000], silent) == ""
+    # A translator's credit at the very start does not hide a missing beginning.
+    assert "before" in said([(1000, 2000, "by someone")] + [c for c in right if c[0] > 300_000])
 
 
 def test_report(sound, capsys):
@@ -88,9 +145,8 @@ def test_report(sound, capsys):
     assert "CAN BE CORRECTED" in late and "video runs at 25, 3.0" in late and late.count("✓") == 3
     assert f"last line at {cli._clock(lines(1)[-1][0] / 1000)}" in late     # the corrected time
     assert "NO MATCH" in shown(lines(2))
-    # The last quarter comes 20 s later: the other sections agree, this one does not.
-    cut = shown([c if c[0] < 450_000 else (c[0] + 20_000, c[1] + 20_000, c[2]) for c in lines(1)])
-    assert "DIFFERENT CUT" in cut and "\033" not in cut
+    cut = shown([c if c[0] < 300_000 else (c[0] - 20_000, c[1] - 20_000, c[2]) for c in lines(1)])
+    assert "different cut, needs 2 separate corrections" in cut and "\033" not in cut
 
 
 def test_reading():
