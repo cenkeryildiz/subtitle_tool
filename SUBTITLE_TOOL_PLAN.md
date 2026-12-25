@@ -2,7 +2,7 @@
 
 ## Checkpoint
 - 2026-12-26 (Europe/Madrid). Published on GitHub.
-- S1 to S4 and the report verified. Staying with Python (user, 26 December 2026): the heavy work is already in ffmpeg and numpy. No running processes, no temporary files left.
+- S1 to S4, the report, different shifts per part of the film, and slow drift verified. Staying with Python (user, 26 December 2026): the heavy work is already in ffmpeg and numpy. No running processes, no temporary files left.
 - Next action: run the tests on a real Windows computer.
 
 ## Objective
@@ -28,7 +28,7 @@ Run with: `conda activate myproject`, then `python Config_Subtitles.py`.
 `q` or `cancel` leaves at any prompt, as in the PDF tool.
 
 ### What options 1 and 2 show
-A report for the subtitle file: the verdict first (green, yellow or red), then the movie, the subtitles with the time of their last line, what is wrong in words, how strong the match is, and the error left in each section of the film. Folder mode and tracks inside a video get one line each.
+A report for the subtitle file: the verdict first (green, yellow or red), then the movie, the subtitles with the time of their last line, what is wrong in words, how strong the match is, and the error left in each section of the film. When the error changes during the film, it also lists the shift found in each part. Folder mode and tracks inside a video get one line each.
 
 ### Which format to choose
 - **MKV** is the default. VLC plays it, and it holds every subtitle type.
@@ -100,9 +100,27 @@ The method was tried by hand on 25 December 2026 on four movies.
 3. Score a shift by how much the sound rises at the moment lines start (0.3 s after compared with 0.3 s before).
 4. Try every shift within two minutes, at each speed ratio that occurs in practice: none, 23.976/25, 24/25, 23.976/24 and their inverses. One FFT correlation per ratio does this.
 5. Accept the best result only if its score is high enough and clearly above every other shift.
-6. Split the movie into sections and measure each one again. If they disagree, the subtitles belong to a different cut.
-   Then find the best shift for every line, with a price on each change of shift, so it changes only where a scene was added or removed. The repair is used only if every piece has at least 20 lines and matches clearly, there are at most 10 pieces, and no second shift fits nearly as well.
+6. Split the movie into sections and measure each one again. If they differ by more than 0.3 s, look for a shift that changes during the film (next section).
 7. Leave timing alone when the error is under 0.25 s. Subtitles are normally written to appear slightly before or after speech.
+
+### When the shift changes during the film
+For example 0.5 s late for the first 30 minutes, on time in the middle, and 1 s early for the last 30 minutes.
+
+1. Find the best shift for every line, with a price on each change of shift. It then changes only where many lines agree.
+2. If the shifts lie on a straight line, the error grows steadily. One corrected speed is used instead of steps, also when it is not one of the usual speeds.
+3. Otherwise each part gets its own shift. Neighbouring parts less than 0.2 s apart are joined, and so are short parts less than 0.5 s apart.
+4. The result is used only if there are at most 10 parts, no second shift fits nearly as well, and parts that cannot be proven hold at most 10% of the lines. Those are marked `?` in the report.
+5. When the movie lacks a scene, that scene's lines would overlap the next ones; the side that agrees less with the sound is left out.
+
+The report for that example on Dune:
+```
+  Shifts found:
+    0:00:52 - 0:06:24  0.28 s too late
+    0:06:25 - 0:29:59  0.54 s too late
+    0:30:00 - 1:57:49  on time
+    1:59:39 - 2:20:51  1.02 s too early
+```
+The first half hour is in two parts because Dune's own subtitles are slightly looser in the first 6 minutes.
 
 ### Missing subtitles or a silent scene?
 Films often open or end without speech, so the length alone says little. The tool looks at stretches of 5 minutes or more without subtitles and counts, minute by minute, how often the sound jumps up. Speech did this 16 to 33 times a minute in the test films; silent openings, music and credits 3 to 7 times. It warns when at least 8 of those minutes sound like speech. Start and end are the 1st and 99th percentile of the lines, so a single translator's credit does not hide a missing beginning.
@@ -174,7 +192,7 @@ All commands run in the project folder, in the `myproject` conda environment.
 - adding a package, changing or deleting an original, committing or pushing.
 
 ## Results (26 December 2026)
-- `python -m pytest -q tests`: 40 passed. Covers missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
+- `python -m pytest -q tests`: 41 passed. Covers small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
 - Option 2 on real movies: 2001 fits within 0.12 s; both Harry Potter episodes fit on all 42 tracks.
 - Option 1 on Dune with its original wrong timing recreated: found 23.976/25 and -0.52 s (by hand: -0.50 s).
 - Dune's subtitles against Harry Potter S01E01: `no reliable match`, as they should be.
@@ -183,21 +201,25 @@ All commands run in the project folder, in the `myproject` conda environment.
 
 - Where the time goes (Dune, 2:28:56): ffmpeg decoding the sound about 18 s, all numpy work about 2.5 s, everything else under 1 s. A faster maths package would save 2 s at most. scipy's FFT was no faster, and neither was Apple's audio decoder (5.0 s against 4.2 s for 30 minutes).
 
-### Different cuts and lengths, on four real films
-Correct subtitles were broken on purpose, three times per film and case. "Right" means within 0.3 s.
+### Changing shifts, different cuts and lengths, on four real films
+Correct subtitles were broken on purpose; cases with scenes or cuts three times per film, at different places. "Right" means within 0.3 s.
 
 | Case | Lines right |
 |---|---|
 | wrong speed and shift | 100% |
+| +0.5 s first 30 min, 0, -1 s last 30 min | 98 to 100% |
+| +0.3 / 0 / -0.3 s | 99 to 100% |
+| +3 / 0 / -5 s | 98 to 100% |
+| error growing to 2 s or 5 s at the end | 100% |
 | 1 scene missing from the subtitles | 98 to 100% |
 | 3 scenes missing, with or without wrong speed | 95 to 99% |
 | 2 scenes missing from the movie | 96 to 100% |
-| 8 changes | 93 to 99%; 1 of 12 refused |
+| 8 changes | 93 to 99% |
 | subtitles of another film (12 pairs) | all refused |
 | half the movie, or half the subtitles | correct shift every time |
 | a quarter of the movie | correct 3 of 4; 1 refused |
 
-The matching itself takes 0.3 to 1.9 s.
+The matching itself takes a few seconds at most.
 
 ### Ideas from other projects
 [ffsubsync](https://github.com/smacke/ffsubsync), [alass](https://github.com/kaegi/alass) and [LAPSE](https://github.com/Schwponaco-org/lapse) were read for their approach. The idea of a price on each change of shift comes from alass. No code was copied. They recognise speech with a voice detector; this tool compares loudness, which needs no extra package.
@@ -206,8 +228,9 @@ The matching itself takes 0.3 to 1.9 s.
 - Languages are recognised from the text only for English, Turkish, German, French, Spanish and Italian. Other unlabelled tracks stay unlabelled.
 - Styled subtitle files (`.ass`, `.ssa`, `.vtt`) lose their styling when added from a separate file. Reading `.ass` and `.vtt` was tested only on one-line samples.
 - Different cuts were tested by breaking the correct subtitles of real films, not with a real alternative cut.
-- Around each change, a few lines may be off. When the movie lacks a scene, about half of that scene's lines can remain, and up to 10 real lines were lost.
+- Around each change, a few lines may be off. When the movie lacks a scene, about half of that scene's lines can remain, and up to 12 real lines were lost.
 - Timing that jumps back and forth every few dozen lines is normally refused, but 2 of 16 such artificial files were accepted while only partly right.
 - A shift of more than 2 minutes is not found.
+- A shift cannot be measured where nobody speaks, such as the last 30 minutes of *2001*.
 - Not yet run on a real Windows computer.
 - Playback on the iPhone itself has not been tested.

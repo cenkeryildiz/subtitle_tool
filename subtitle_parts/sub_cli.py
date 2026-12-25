@@ -159,12 +159,20 @@ def describe(match):
     return "can be corrected: " + _problem(match)
 
 
+def _off(shift):
+    return f"{abs(shift):.2f} s too {'early' if shift > 0 else 'late'}" if abs(shift) >= 0.05 else "on time"
+
+
 def _problem(match):
-    parts = [SPEEDS[match.ratio]] if match.ratio != 1 else []
+    parts = []
+    if match.ratio in SPEEDS:
+        parts.append(SPEEDS[match.ratio])
+    elif match.ratio != 1:
+        parts.append(f"the error grows by {abs(match.ratio - 1) * 3600:.1f} s per hour")
     if match.pieces:
-        parts.append(f"made for a different cut, needs {len(match.pieces)} separate corrections")
+        parts.append(f"the error changes during the film, {len(match.pieces)} different shifts")
     elif abs(match.shift) >= 0.05:
-        parts.append(f"{abs(match.shift):.2f} s too {'early' if match.shift > 0 else 'late'}")
+        parts.append(_off(match.shift) + (" at the start" if match.ratio != 1 else ""))
     return ", ".join(parts)
 
 
@@ -238,10 +246,14 @@ def report(info, path, language, cues, match):
         if match.verdict == "fixable":
             print(f"  Problem    {_problem(match)}")
         print(f"  Match      {'strong' if match.score >= 0.3 else 'good enough'} ({match.score:.2f})")
+    if match.pieces:
+        print("\n  Shifts found:")
+        for (_, shift), (start, end, *_) in zip(match.pieces, match.sections):
+            print(f"    {_clock(start)} - {_clock(min(end, info['duration']))}  {_off(shift)}")
     if match.sections:
         print("\n  Timing by section:" if match.verdict == "fits" else "\n  After correction:")
         for start, end, error, state in match.sections:
-            mark = {"ok": "✓ ok", "wrong": "✗ off", "unclear": "?  too little clear speech to tell"}[state]
+            mark = {"ok": "✓ ok", "wrong": "✗ off", "unclear": "?  too little clear speech to be sure"}[state]
             print(f"    {_clock(start)} - {_clock(min(end, info['duration']))}  {error:+7.2f} s  {mark}")
     print()
 
@@ -283,7 +295,7 @@ def _prepare(path, info, sound, full=True):
         lines = len(cues)
         cues = timing.retime(cues, match)
         if match.pieces:
-            print("  Note: this repairs a different cut. A few lines around each change may still be off.")
+            print("  Note: a few lines around each change of shift may still be off.")
         if lines > len(cues):
             print(f"  Note: {lines - len(cues)} lines left out; they belong to scenes this movie does not have.")
     cues, notes = _fit_length(cues, info["duration"])

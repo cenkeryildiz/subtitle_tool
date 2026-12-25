@@ -131,6 +131,11 @@ def _peak(scores):
     return (top - MAX_SHIFT * RATE) / RATE, float(scores[top]), float(away.max())
 
 
+def _price(rise):
+    """Of a change of shift, or of an unusual speed: about what 15 to 20 well-placed lines earn."""
+    return 25 * rise.std()
+
+
 def _best_path(starts, rise):
     """The best shift for every line when each change of shift has a price: (total, shifts in steps)."""
     reach = MAX_SHIFT * RATE
@@ -139,7 +144,7 @@ def _best_path(starts, rise):
     smooth = np.clip(np.convolve(rise, np.ones(5) / 5, "same"), -1, 1)
     room = np.zeros(max(len(rise), at.max() + 1) + 2 * reach + 1)
     room[reach:reach + len(rise)] = smooth
-    price = 25 * rise.std()             # about what 15 to 20 well-placed lines earn
+    price = _price(rise)
     best = np.zeros(2 * reach + 1)
     stay, came_from = np.empty((len(at), len(best)), bool), np.empty(len(at), int)
     for n, i in enumerate(at):
@@ -156,26 +161,47 @@ def _best_path(starts, rise):
     return float(best.max()), path - reach
 
 
-def _repair_cut(starts, rise):
-    """A Match with one shift per piece of the film, or None unless every piece is convincing."""
-    ratio, (_, path) = max(((r, _best_path(starts * r, rise)) for r in RATIOS), key=lambda x: x[1][0])
+def _drift(starts, rise, ratio, path):
+    """A Match for an error that grows steadily, at a speed that is not one of the usual ones."""
+    slope = np.polyfit(starts * ratio, path / RATE, 1)[0]
+    tries = {r: _scores(starts * r, rise) for r in ratio * (1 + slope + np.linspace(-2e-4, 2e-4, 21))}
+    ratio = max(tries, key=lambda r: tries[r].max())
+    shift, score, rival = _peak(tries[ratio])
+    if score < 0.12 or score < 7 * tries[ratio].std() or rival > RIVAL * score:
+        return None
+    return Match("fixable", float(ratio), shift, score)
+
+
+def _repair(starts, rise):
+    """A Match with a steady drift or one shift per part of the film, or None unless it is convincing."""
+    ratio, (_, path) = max(((r, _best_path(starts * r, rise)) for r in RATIOS),
+                           key=lambda x: x[1][0] - (x[0] != 1) * _price(rise))
     parts = [list(lines) for lines in np.split(np.arange(len(path)), np.flatnonzero(np.diff(path)) + 1)]
     joined = [parts[0]]
-    for lines in parts[1:]:         # under half a second apart is loose timing, not a missing scene
-        if abs(path[lines].mean() - path[joined[-1]].mean()) < RATE / 2:
+    for lines in parts[1:]:         # tiny differences, or small ones over a few lines, are just loose timing
+        apart = abs(path[lines].mean() - path[joined[-1]].mean()) / RATE
+        if apart < 0.2 or (apart < 0.5 and min(len(lines), len(joined[-1])) < 2 * MIN_LINES):
             joined[-1] += lines
         else:
             joined.append(lines)
+    drift = _drift(starts, rise, ratio, path) if len(joined) > 1 else None
+    if drift:
+        now = np.round((starts * ratio + path / RATE) * RATE).astype(int)
+        if drift.score > 0.9 * rise[np.clip(now, 0, len(rise) - 1)].mean():      # simpler, and about as good
+            _add_sections(drift, starts, rise)
+            return drift
     if len(joined) > MAX_PIECES:
         return None
-    pieces, skip, sections, before = [], [], [], None
-    scores, placed = [], []
+    pieces, skip, sections, before, placed, unproven = [], [], [], None, [], 0
     for lines in joined:
         shift = path[lines].mean() / RATE
         new = starts[lines] * ratio + shift
         found = _scores(new, rise)
         error, score, _ = _peak(found)
-        if len(lines) < MIN_LINES or abs(error) > 0.3 or score < 0.2 or score < 5 * rise.std() / len(lines) ** 0.5:
+        proven = (len(lines) >= MIN_LINES and abs(error) <= 0.3
+                  and score >= 0.2 and score >= 5 * rise.std() / len(lines) ** 0.5)
+        unproven += 0 if proven else len(lines)
+        if unproven > 0.1 * len(starts):        # a short part with little speech is reported, not refused
             return None
         if before is not None and new[0] <= before[1][-1]:
             # The pieces overlap: these lines belong to a scene this movie does not have.
@@ -188,15 +214,28 @@ def _repair_cut(starts, rise):
                 lost = starts[lines][new_side]
             skip.append((float(lost[0]), float(lost[-1])))
         pieces.append((float(starts[lines[0]]), float(shift)))
-        sections.append((float(new[0]), float(new[-1]), error, "ok"))
-        scores.append(score * len(lines))
+        sections.append((float(new[0]), float(new[-1]), error if proven else 0.0, "ok" if proven else "unclear"))
         before = lines, new
         placed.append(new)
     _, score, rival = _peak(_scores(np.concatenate(placed), rise))
     if rival > RIVAL * score:
         return None
-    return Match("fixable", ratio, pieces[0][1], sum(scores) / len(starts), pieces if len(pieces) > 1 else [],
+    return Match("fixable", ratio, pieces[0][1], score, pieces if len(pieces) > 1 else [],
                  skip, sections)
+
+
+def _add_sections(match, starts, rise):
+    """Measure up to eight sections of the film again, after correction."""
+    fixed = starts * match.ratio + match.shift
+    fixed = fixed[(fixed >= 0) & (fixed < len(rise) / RATE)]        # the file may be shorter than the subtitles
+    for part in np.array_split(fixed, min(8, max(1, len(fixed) // 40))):
+        scores = _scores(part, rise)
+        error, best, _ = _peak(scores)
+        # A weak section (music, noise) proves nothing; a clear peak elsewhere does.
+        proof = best > 0.2 and best > 2 * scores[MAX_SHIFT * RATE]
+        state = "ok" if abs(error) <= 0.5 else "wrong" if proof else "unclear"
+        match.sections.append((float(part[0]), float(part[-1]), error, state))
+    return len(fixed)
 
 
 def _spoken(cues):
@@ -260,29 +299,21 @@ def measure(cues, loudness):
     clear = 7 * spread
     if score < 0.12 or score < clear or runner_up > RIVAL * score:
         two_peaks = score >= 0.12 and score >= clear and runner_up >= clear
-        return _repair_cut(starts, rise) or Match("different cut" if two_peaks else "no match", ratio, shift, score)
+        return _repair(starts, rise) or Match("different cut" if two_peaks else "no match", ratio, shift, score)
 
-    sections = []
-    fixed = starts * ratio + shift
-    fixed = fixed[(fixed >= 0) & (fixed < len(loudness) / RATE)]    # the file may be shorter than the subtitles
-    if len(fixed) < MIN_LINES:
+    match = Match("fixable", ratio, shift, score)
+    if _add_sections(match, starts, rise) < MIN_LINES:
         return Match("no match", ratio, shift, score)
-    for part in np.array_split(fixed, min(8, max(1, len(fixed) // 40))):
-        scores = _scores(part, rise)
-        error, best, _ = _peak(scores)
-        # A weak section (music, noise) proves nothing; a clear peak elsewhere does.
-        proof = best > 0.2 and best > 2 * scores[MAX_SHIFT * RATE]
-        state = "ok" if abs(error) <= 0.5 else "wrong" if proof else "unclear"
-        sections.append((float(part[0]), float(part[-1]), error, state))
-    if any(s[3] == "wrong" for s in sections):
-        repaired = _repair_cut(starts, rise)
-        if repaired:
+    wrong = any(s[3] == "wrong" for s in match.sections)
+    errors = [s[2] for s in match.sections if s[3] == "ok"]
+    if wrong or (errors and max(errors) - min(errors) > 0.3):       # parts of the film disagree
+        repaired = _repair(starts, rise)
+        if repaired and (wrong or repaired.score > 1.05 * score):
             return repaired
-        verdict = "different cut"
+    if wrong:
+        match.verdict = "different cut"
     elif ratio == 1 and abs(shift) <= FITS_WITHIN:
-        verdict = "fits"
+        match.verdict = "fits"
         # Nothing will be moved, so the small shift is still part of each section's error.
-        sections = [(a, b, error + shift, state) for a, b, error, state in sections]
-    else:
-        verdict = "fixable"
-    return Match(verdict, ratio, shift, score, sections=sections)
+        match.sections = [(a, b, error + shift, state) for a, b, error, state in match.sections]
+    return match

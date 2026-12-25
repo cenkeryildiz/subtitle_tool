@@ -86,6 +86,20 @@ def test_scene_missing_from_subtitles(sound, ratio):
     assert sum(off) <= 8 and all(abs(a - 300_000) < 45_000 for (a, _, _), wrong in zip(right, off) if wrong)
 
 
+def test_small_shift_per_part_and_slow_drift(sound):
+    right = lines(1)
+    broken = [(a + d, b + d, t) for a, b, t in right for d in [500 if a < 200_000 else 0 if a < 400_000 else -1000]]
+    match = timing.measure(broken, sound)
+    assert [round(s, 1) for _, s in match.pieces] == [-0.5, 0, 1]
+    fixed = timing.retime(broken, match)
+    assert np.mean([abs(a[0] - b[0]) < 200 for a, b in zip(fixed, right)]) > 0.9
+
+    drifting = [(round(a * 1.005), round(b * 1.005), t) for a, b, t in right]       # 3 s off at the end
+    match = timing.measure(drifting, sound)
+    assert match.verdict == "fixable" and not match.pieces and "grows by" in cli.describe(match)
+    assert max(abs(a[0] - b[0]) for a, b in zip(timing.retime(drifting, match), right)) < 300
+
+
 def test_scene_missing_from_movie(sound):
     right = lines(1)
     extra = [(t, t + 900, "gone") for t in range(301_000, 339_000, 2_000)]
@@ -146,7 +160,7 @@ def test_report(sound, capsys):
     assert f"last line at {cli._clock(lines(1)[-1][0] / 1000)}" in late     # the corrected time
     assert "NO MATCH" in shown(lines(2))
     cut = shown([c if c[0] < 300_000 else (c[0] - 20_000, c[1] - 20_000, c[2]) for c in lines(1)])
-    assert "different cut, needs 2 separate corrections" in cut and "\033" not in cut
+    assert "2 different shifts" in cut and "Shifts found" in cut and "20.0" in cut and "\033" not in cut
 
 
 def test_reading():
