@@ -158,6 +158,8 @@ subtitle_tool/
     sub_timing.py              reading subtitles, measuring, retiming
     sub_media.py               every ffmpeg/ffprobe call: inspect, merge, convert
   tests/test_subtitles.py      small generated movies; no real films
+  README.md                    install, use, settings and limits
+  LICENSE                      MIT
   SUBTITLE_TOOL_PLAN.md        this file
 ```
 
