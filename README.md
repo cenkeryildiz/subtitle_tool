@@ -59,6 +59,18 @@ This is a report for subtitles that were 0.5 s late for the first 30 minutes and
 
 If the subtitles do not match the speech, the tool says so and writes nothing.
 
+## How it works
+
+1. ffmpeg decodes the soundtrack, using the centre channel when there is one, because dialogue sits there. The tool keeps the loudness of every 20 ms.
+2. Speech makes the sound rise at the moment a line starts. Every shift within two minutes is scored by how much the sound rises at the line starts, at the seven speed ratios that occur between 23.976, 24 and 25 fps.
+3. The best result is used only if it is clearly better than every other shift.
+4. The film is measured again in sections. If they disagree, the tool looks for a steady drift or for a separate shift in each part.
+5. Subtitles within 0.25 s of the speech are left as they are.
+
+Only the times of the lines are compared, so it works in any language.
+
+For repeated lines, the tool compares the amount of speech behind all doubled lines of a track with the amount behind its ordinary lines. One copy is removed only when there is too little speech for saying them twice.
+
 ## Settings
 
 Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None` is asked for when the tool runs. On Windows, put an `r` before the quotes: `r"C:\Users\me\Downloads\Dune.mp4"`.
@@ -81,7 +93,24 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 - `.ass`, `.ssa` and `.vtt` files lose their styling when they are added.
 - MP4 cannot hold picture-based subtitles (PGS, VobSub).
 
-[SUBTITLE_TOOL_PLAN.md](SUBTITLE_TOOL_PLAN.md) explains the timing method and has the test results on four films.
+- A shift of more than 2 minutes is not found.
+- Fewer than 5 doubled lines in a track are always kept, and a copy shown just after the line has been said is often missed.
+- Playback on an iPhone has not been tested.
+
+## Results on four real films
+
+Correct subtitles were broken on purpose. "Right" means within 0.3 s after correction.
+
+| Problem | Lines right |
+|---|---|
+| wrong speed and shift | 100% |
+| three different shifts during the film | 98 to 100% |
+| error growing to 5 s at the end | 100% |
+| 3 scenes missing from the subtitles | 95 to 99% |
+| 2 scenes missing from the movie | 96 to 100% |
+| subtitles of another film (12 pairs) | all refused |
+
+A film took 26 to 30 s and under 300 MB of memory on a MacBook Air. Most of that is ffmpeg reading the sound.
 
 ## Tests
 
@@ -91,7 +120,7 @@ python -m pytest -q tests
 python stress/run_stress.py
 ```
 
-The tests and the stress suite generate their own small videos. The plan describes what the stress suite covers.
+The tests and the stress suite generate their own small videos. `python stress/run_stress.py --films FOLDER` breaks and repairs the subtitles of your own films, which are only read. `python stress/mutations.py` breaks the tool in a temporary copy, one mistake at a time, and checks that the suite notices.
 
 ## Licence
 
