@@ -6,6 +6,7 @@ subtitles, and writing a new one. Pictures are always copied, never re-encoded.
 import errno
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,17 @@ def _run(name, *args, about, data=None):
     return done.stdout
 
 
+def _seconds(stream):
+    """Length of one stream, or 0 when the file does not say. MKV keeps it in a tag, as 01:02:03.45."""
+    if "duration" in stream:
+        return float(stream["duration"])
+    for name, value in stream.get("tags", {}).items():
+        parts = re.fullmatch(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)", value) if name.upper().startswith("DURATION") else None
+        if parts:
+            return int(parts[1]) * 3600 + int(parts[2]) * 60 + float(parts[3])
+    return 0
+
+
 def inspect(video):
     """Duration and tracks. Cover pictures and data tracks are left out."""
     name = Path(video).name
@@ -126,6 +138,11 @@ def inspect(video):
                                "flags": {k for k, on in s.get("disposition", {}).items() if on},
                                "channels": s.get("channels", 0), "layout": s.get("channel_layout", ""),
                                "start": float(s.get("start_time") or 0)})
+    # A subtitle after the last picture makes the file longer, but not the movie.
+    movie = max((_seconds(s) for s in raw["streams"] if s.get("codec_type") in ("video", "audio")
+                 and not s.get("disposition", {}).get("attached_pic")), default=0)
+    if movie:
+        info["duration"] = min(info["duration"], movie) or movie
     if not info["video"]:
         raise MediaError(f"{name} contains no video, only {'sound' if info['audio'] else 'other data'}.",
                          "Choose the movie file itself.")

@@ -39,6 +39,9 @@ def _check_settings():
     except (LookupError, TypeError):
         raise media.MediaError(f"FALLBACK_ENCODING{where} is not a known encoding: {cfg.FALLBACK_ENCODING!r}.",
                                'Use "cp1254" for Turkish or "cp1252" for Western European files.') from None
+    for name in ("REMOVE_DUPLICATE_LINES", "REMOVE_UNMATCHED_LINES"):
+        if not isinstance(getattr(cfg, name), bool):
+            raise media.MediaError(f"{name}{where} is {getattr(cfg, name)!r}.", "Set it to True or False, without quotes.")
     first = cfg.FIRST_LANGUAGES
     if not isinstance(first, (tuple, list)) or not all(re.fullmatch("[a-z]{3}", str(code)) for code in first):
         raise media.MediaError(f"FIRST_LANGUAGES{where} is {first!r}.",
@@ -156,8 +159,24 @@ def _language(path, cues):
     return timing.language_of("\n".join(t for _, _, t in cues)) or cfg.FALLBACK_LANGUAGE
 
 
+def _count(number):
+    return f"{number} line{'' if number == 1 else 's'}"
+
+
 def _repeats(match):
-    return f"{match.repeats} repeated line{'s' if match.repeats > 1 else ''}" if match.repeats else ""
+    """What was done about repeated lines and why, or ""."""
+    return "; ".join(filter(None, (
+        match.doubled and f"{_count(match.doubled)} written twice but said once: second copy removed",
+        match.merged and f"{_count(match.merged)} shown again but said once: merged with the first")))
+
+
+def _unmatched_notes(match):
+    """What was done with lines that have no place in this movie, and why."""
+    out = cfg.REMOVE_UNMATCHED_LINES
+    return [note for number, note in (
+        (match.no_scene, "of scenes this movie does not have: " + ("left out." if out else "kept, and may overlap other lines.")),
+        (match.too_early, "before the movie starts: " + ("left out." if out else "kept in the file at 0:00:00, too short to see.")),
+    ) if number for note in [f"Note: {_count(number)} {note}"]]
 
 
 def describe(match):
@@ -205,21 +224,23 @@ def _clock(seconds):
 
 
 def _fit_length(cues, duration):
-    """Leave out lines that come after the movie ends: (lines kept, notes)."""
-    notes = []
-    kept = [(a, min(b, round(duration * 1000)), t) for a, b, t in cues if a < duration * 1000 - 100]
-    lost = len(cues) - len(kept)
-    if lost > 0.1 * len(cues):
-        notes.append(f"Warning: {lost} of {len(cues)} lines come after the movie ends ({_clock(duration)}) and were left out. "
+    """Lines after the end of the movie, left out only with REMOVE_UNMATCHED_LINES: (lines, notes)."""
+    notes, end = [], round(duration * 1000)
+    inside = [(a, min(b, end), t) for a, b, t in cues if a < end - 100]
+    after = cues[len(inside):]
+    done = "left out" if cfg.REMOVE_UNMATCHED_LINES else "kept, which makes the new video longer than its picture"
+    if len(after) > 0.1 * len(cues):
+        notes.append(f"Warning: {len(after)} of {_count(len(cues))} after the movie ends ({_clock(duration)}): {done}. "
                      "The movie file may be incomplete, or only part 1 of 2.")
-    elif lost:
-        notes.append(f"Note: {lost} lines after the end of the movie were left out.")
-    return kept, notes
+    elif after:
+        notes.append(f"Note: {_count(len(after))} after the end of the movie: {done}.")
+    return inside if cfg.REMOVE_UNMATCHED_LINES else inside + after, notes
 
 
 def _missing_notes(cues, sound):
     """Warn about long stretches without subtitles, but only where people seem to be speaking."""
     end = len(sound) / timing.RATE
+    cues = [c for c in cues if c[0] < end * 1000]
     notes = []
     for start, stop in timing.missing_speech(cues, sound):
         if start == 0:
@@ -264,7 +285,7 @@ def report(info, path, language, cues, match):
             print(f"  Problem    {_problem(match)}")
         print(f"  Match      {'strong' if match.score >= 0.3 else 'good enough'} ({match.score:.2f})")
     if match.repeats:
-        print(f"  Repeats    {_repeats(match)}: written twice, but the sound has them once")
+        print(f"  Repeats    {_repeats(match)}")
     if match.pieces:
         print("\n  Shifts found:")
         for (_, shift), (start, end, *_) in zip(match.pieces, match.sections):
@@ -300,7 +321,7 @@ def _check_inside(info, texts, sound):
     matches = {i: timing.check(timing.parse_srt(text), sound) for i, text in texts.items()}
     for t in info["subtitle"]:      # styled tracks repeat lines on purpose, for outlines and effects
         if t["index"] in matches and t["codec"] in ("ass", "ssa") and matches[t["index"]].verdict != "fixable":
-            matches[t["index"]].repeats = 0
+            matches[t["index"]].doubled = matches[t["index"]].merged = 0
     return matches
 
 
@@ -333,13 +354,10 @@ def _prepare(path, cues, language, info, sound, full=True):
     if match.verdict not in ("fits", "fixable"):
         return None
     if match.verdict == "fixable":
-        lost = len(cues) - len(timing.retime(cues, match))
         if match.pieces:
             print("  Note: a few lines around each change of shift may still be off.")
-        if lost:
-            print(f"  Note: {lost} lines left out; they belong to scenes this movie does not have.")
     cues, notes = _fit_length(match.lines, info["duration"])
-    for note in notes + _missing_notes(cues, sound):
+    for note in _unmatched_notes(match) + notes + _missing_notes(cues, sound):
         print(f"  {note}")
     return cues or None
 
@@ -477,10 +495,12 @@ def _make(info, output, files=(), before=None, convert=False):
         if not match or not match.needs_work:
             print(f"  {name}: {_status(match)}")
             continue
-        corrected[t["index"]] = _fit_length(match.lines, info["duration"])[0]
+        corrected[t["index"]], notes = _fit_length(match.lines, info["duration"])
         what = ", ".join(filter(None, (match.verdict == "fixable" and _problem(match),
-                                       match.repeats and f"{_repeats(match)} removed")))
+                                       _repeats(match))))
         print(f"  Correcting {name}: {what}")
+        for note in _unmatched_notes(match) + notes:
+            print(f"  {note}")
         if match.verdict not in ("fits", "fixable"):
             print(f"  Note: the timing of {name} could not be checked.")
         if t["codec"] in ("ass", "ssa"):

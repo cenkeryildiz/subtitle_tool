@@ -38,6 +38,8 @@ OUTPUT_DIR = None               # where new videos go; None = beside the origina
 OUTPUT_FORMAT = "mkv"           # options 1 and 3: "mkv" for VLC, "mp4" for Apple's Photos / Files / TV
 ASK_WHICH_SUBTITLES = True      # True = list the subtitles and let me pick (1,2); False = keep them all
 FIRST_LANGUAGES = ("eng", "tur")  # listed first, above the other languages
+REMOVE_DUPLICATE_LINES = True   # take out second copies of lines that the sound shows are said once
+REMOVE_UNMATCHED_LINES = False  # leave out lines of scenes this movie does not have, or outside its length
 KEEP_EXISTING_SUBTITLES = True  # keep the subtitle tracks already inside the video
 NAME_UNLABELLED_TRACKS = True   # write the language on tracks that have none
 FALLBACK_LANGUAGE = "eng"       # used when neither the file name nor the text shows the language

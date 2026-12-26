@@ -80,13 +80,18 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 | `OUTPUT_FORMAT` | `"mkv"` | `"mkv"` for VLC, `"mp4"` for Apple's own apps |
 | `ASK_WHICH_SUBTITLES` | `True` | ask which subtitles to keep; `False` keeps them all |
 | `FIRST_LANGUAGES` | `("eng", "tur")` | listed first, above the other languages |
+| `REMOVE_DUPLICATE_LINES` | `True` | remove or merge second copies of lines that the sound shows are said once |
+| `REMOVE_UNMATCHED_LINES` | `False` | leave out lines of scenes the movie does not have, and lines before its start or after its end |
 | `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video |
 | `NAME_UNLABELLED_TRACKS` | `True` | write the language on tracks that have none |
 | `FALLBACK_LANGUAGE` | `"eng"` | used when the language cannot be recognised |
 | `FALLBACK_ENCODING` | `"cp1254"` | for old subtitle files that are not Unicode |
 
+With both `REMOVE_` settings off, only the timing is corrected and every line stays. The tool prints how many lines it removed, merged or kept, and why.
+
 ## Limits
 
+- With `REMOVE_UNMATCHED_LINES` on, a few real lines near a missing scene can be left out too. With it off, lines of a missing scene stay and can overlap others, lines before the start stay in the file at 0:00:00 but are too short to see, and lines after the end make the video longer than its picture.
 - A few lines around each change of shift can still be wrong.
 - Timing cannot be measured where nobody speaks.
 - Text that nobody says, such as a translated sign, is not removed.

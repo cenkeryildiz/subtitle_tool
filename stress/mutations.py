@@ -38,6 +38,12 @@ MUTATIONS = [
     ("English and Turkish are not first", CLI, "key=lambda r: (r[0] not in first, ", "key=lambda r: (", "choice", "every_number"),
     ("the choice is forgotten", CLI, "before[k] = n in picked", "pass", "choice", "remembered"),
     ("everything is checked, not only the choice", CLI, "if compare or any(t[\"index\"] == i for t in kept)", "if True", "files", "only_the_chosen"),
+    ("duplicates are removed when switched off", TIMING, "    if cfg.REMOVE_DUPLICATE_LINES:", "    if True:", "repeats", "switched_off"),
+    ("scenes are removed when switched off", TIMING, "no_scene += 1\n            if cfg.REMOVE_UNMATCHED_LINES:", "no_scene += 1\n            if True:", "timing", "unmatched_lines"),
+    ("lines before the start are always removed", TIMING, "too_early += 1\n            if cfg.REMOVE_UNMATCHED_LINES:", "too_early += 1\n            if True:", "timing", "unmatched_lines"),
+    ("lines after the end are always removed", CLI, "return inside if cfg.REMOVE_UNMATCHED_LINES else inside + after, notes", "return inside, notes", "files", "removal_settings"),
+    ("a late subtitle counts as movie length", MEDIA, "    if movie:\n", "    if False:\n", "files", "removal_settings"),
+    ("removals are not reported", CLI, "for note in _unmatched_notes(match) + notes:", "for note in []:", "files", "removal_settings"),
     ("wrong settings are not explained", CLI, "    first = cfg.FIRST_LANGUAGES\n    if not", "    first = ()\n    if not", "failures", "settings_with"),
 ]
 

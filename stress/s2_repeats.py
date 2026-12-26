@@ -4,7 +4,7 @@ import re
 
 import numpy as np
 
-from harness import SYLLABLES, case, speech, timing
+from harness import SYLLABLES, case, settings, speech, timing
 
 KINDS = {"styled": lambda t: f"<i>{t}</i> {t}", "plain": lambda t: f"{t}. {t}.", "two rows": lambda t: f"{t}\n{t}",
          "in a font": lambda t: f"<font size=\"57\"><i>{t}</i> {t}</font>", "all italic": lambda t: f"<i>{t}. {t}.</i>"}
@@ -97,3 +97,18 @@ def any_text(seed):
             once = timing._once(t)
             assert set(timing._words(once)) == set(timing._words(t)), (t, once)
             assert len(once) <= len(t) and re.sub(r"\s", "", once) in re.sub(r"\s", "", t) or "\n" in t, (t, once)
+
+
+@case("repeats", *[(k, u) for k in KINDS for u in (True, False)])
+def switched_off_no_text_changes(kind, unmatched):
+    """REMOVE_DUPLICATE_LINES = False keeps every copy, whatever the other setting is."""
+    _, broken, loud = planted(1, kind, 20, False)
+    broken = sorted(broken + broken[30:33])
+    for shift in (0, 3000):
+        moved = [(a + shift, b + shift, t) for a, b, t in broken]
+        settings(REMOVE_DUPLICATE_LINES=False, REMOVE_UNMATCHED_LINES=unmatched)
+        off = timing.check(moved, loud)
+        assert not off.repeats and [t for *_, t in off.lines] == [t for *_, t in broken]
+        settings(REMOVE_DUPLICATE_LINES=True, REMOVE_UNMATCHED_LINES=unmatched)
+        on = timing.check(moved, loud)
+        assert (on.doubled, on.merged) == (20, 3), (on.doubled, on.merged)

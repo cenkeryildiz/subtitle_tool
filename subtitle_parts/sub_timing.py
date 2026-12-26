@@ -60,7 +60,14 @@ class Match:
     skip: list = field(default_factory=list)        # (first, last) original times of lines whose scene is missing
     sections: list = field(default_factory=list)    # (start, end, error left in seconds, "ok" / "wrong" / "unclear")
     lines: list = field(default_factory=list)       # from check(): the corrected subtitle lines
-    repeats: int = 0        # from check(): how many repeated lines were taken out
+    doubled: int = 0        # from check(): lines written twice in one entry, where one copy was removed
+    merged: int = 0         # from check(): entries merged into an earlier one with the same words
+    no_scene: int = 0       # from check(): lines of scenes the movie does not have
+    too_early: int = 0      # from check(): lines that would come before the movie starts
+
+    @property
+    def repeats(self):
+        return self.doubled + self.merged
 
     @property
     def needs_work(self):
@@ -103,17 +110,31 @@ def format_srt(cues):
 
 
 def retime(cues, match):
-    """Corrected lines, in time order. Lines of scenes the movie does not have are left out."""
+    """Corrected lines, in time order."""
+    return _place(cues, match)[0]
+
+
+def _place(cues, match):
+    """(corrected lines, how many are of scenes the movie does not have, how many come before it starts).
+
+    Those two kinds are left out only with REMOVE_UNMATCHED_LINES.
+    """
     begins = [start for start, _ in match.pieces]
-    moved = []
+    moved, no_scene, too_early = [], 0, 0
     for a, b, text in cues:
         if any(first <= a / 1000 <= last for first, last in match.skip):
-            continue
+            no_scene += 1
+            if cfg.REMOVE_UNMATCHED_LINES:
+                continue
         shift = match.pieces[max(0, bisect_right(begins, a / 1000) - 1)][1] if begins else match.shift
         a, b = (max(0, round(ms * match.ratio + shift * 1000)) for ms in (a, b))
-        if b > a:
-            moved.append((a, b, text))
-    return sorted(moved, key=lambda c: c[0])
+        if b == 0:
+            too_early += 1
+            if cfg.REMOVE_UNMATCHED_LINES:
+                continue
+            a = too_early - 1       # there is no time before 0: they stay in the file, in order, 1 ms each
+        moved.append((a, max(b, a + 1), text))
+    return sorted(moved, key=lambda c: c[0]), no_scene, too_early
 
 
 def _words(text):
@@ -156,7 +177,7 @@ def _syllables(loudness):
 
 
 def _without_copies(cues, loudness):
-    """(lines, number of copies taken out): text written twice that the sound shows is said once.
+    """(lines, entries with a second copy removed, entries merged): text the sound shows is said once.
 
     One line cannot settle this, as music and other voices add sound. All doubled
     lines of a track together can: they are compared with its ordinary lines, which
@@ -180,7 +201,7 @@ def _without_copies(cues, loudness):
                 kinds["plain" if same else "styled"].append((k, k))
         n = last + 1
     if all(len(group) < ENOUGH_COPIES for group in kinds.values()):
-        return cues, 0
+        return cues, 0, 0
 
     count = _syllables(loudness)
     at = lambda ms, more: min(max(0, ms * RATE // 1000 + more), len(loudness))
@@ -189,12 +210,12 @@ def _without_copies(cues, loudness):
     doubled = {k for group in kinds.values() for first, last in group for k in range(first, last + 1)}
     usual = [(size(text), heard(a, b)) for k, (a, b, text) in enumerate(cues) if k not in doubled and size(text)]
     if len(usual) < MIN_LINES or np.std([x for x, _ in usual]) < 1:
-        return cues, 0
+        return cues, 0, 0
     per_letter, start = np.polyfit(*np.array(usual, float).T, 1)
     if per_letter <= 0:
-        return cues, 0
+        return cues, 0, 0
 
-    lines, gone = list(cues), 0
+    lines, doubled, merged = list(cues), 0, 0
     for group in kinds.values():
         group = [(first, last, size(once[first])) for first, last in group]
         expected = per_letter * sum(letters for *_, letters in group)
@@ -207,8 +228,9 @@ def _without_copies(cues, loudness):
             # The words stay on screen until the last copy would have ended.
             lines[first] = (cues[first][0], cues[last][1], lines[first][2] if last > first else once[first])
             lines[first + 1:last + 1] = [None] * (last - first)
-            gone += max(1, last - first)
-    return [line for line in lines if line], gone
+            doubled += last == first
+            merged += last - first
+    return [line for line in lines if line], doubled, merged
 
 
 def _join_copies(cues):
@@ -223,18 +245,21 @@ def _join_copies(cues):
 
 
 def check(cues, loudness):
-    """measure(), with the corrected lines in .lines and the number of copies taken out in .repeats.
+    """measure(), with the corrected lines in .lines and what was removed or merged in the counts.
 
     loudness may be None; then the timing is not checked, and only copies at the same moment are taken out.
     """
     match = Match("not checked") if loudness is None else measure(cues, loudness)
-    placed = retime(cues, match) if match.verdict == "fixable" else cues
-    lines = _join_copies(placed)
-    match.repeats = len(placed) - len(lines)
-    if match.verdict in ("fits", "fixable"):
-        lines, gone = _without_copies(lines, loudness)
-        match.repeats += gone
-    match.lines = lines
+    match.lines = cues
+    if match.verdict == "fixable":
+        match.lines, match.no_scene, match.too_early = _place(cues, match)
+    if cfg.REMOVE_DUPLICATE_LINES:
+        before = len(match.lines)
+        match.lines = _join_copies(match.lines)
+        match.merged = before - len(match.lines)
+        if match.verdict in ("fits", "fixable"):
+            match.lines, match.doubled, merged = _without_copies(match.lines, loudness)
+            match.merged += merged
     return match
 
 

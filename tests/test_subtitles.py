@@ -26,6 +26,8 @@ def no_saved_paths(monkeypatch):
     monkeypatch.setattr(cfg, "OUTPUT_FORMAT", "mkv")
     monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", False)
     monkeypatch.setattr(cfg, "KEEP_EXISTING_SUBTITLES", True)
+    monkeypatch.setattr(cfg, "REMOVE_DUPLICATE_LINES", True)
+    monkeypatch.setattr(cfg, "REMOVE_UNMATCHED_LINES", False)
 
 
 def lines(seed, count=120):
@@ -103,20 +105,28 @@ def test_small_shift_per_part_and_slow_drift(sound):
     assert max(abs(a[0] - b[0]) for a, b in zip(timing.retime(drifting, match), right)) < 300
 
 
-def test_scene_missing_from_movie(sound):
+def test_scene_missing_from_movie(sound, monkeypatch):
     right = lines(1)
     extra = [(t, t + 900, "gone") for t in range(301_000, 339_000, 2_000)]
     broken = [c for c in right if c[0] < 300_000] + extra + [(a + 40_000, b + 40_000, t) for a, b, t in right if a >= 300_000]
     match = timing.measure(broken, sound)
     assert match.verdict == "fixable" and match.skip
+    kept = timing.check(broken, sound)
+    assert kept.no_scene and sorted(t for *_, t in kept.lines) == sorted(t for *_, t in broken)
+    monkeypatch.setattr(cfg, "REMOVE_UNMATCHED_LINES", True)
     fixed = timing.retime(broken, match)
+    assert len(fixed) == len(broken) - kept.no_scene
     found = {a for a, _, t in fixed if t != "gone"}
     assert sum(any(abs(a - f) < 300 for f in found) for a, _, _ in right) >= 115
     assert fixed == sorted(fixed, key=lambda c: c[0])
 
 
-def test_movie_and_subtitles_of_different_length(sound):
+def test_movie_and_subtitles_of_different_length(sound, monkeypatch):
     right = lines(1)
+    late = right + [(601_000, 602_000, "x")]
+    kept, notes = cli._fit_length(late, LENGTH)
+    assert kept == late and "1 line after the end of the movie: kept" in notes[0]
+    monkeypatch.setattr(cfg, "REMOVE_UNMATCHED_LINES", True)
     # Half a movie with whole subtitles, and the reverse, still match where both exist.
     half = sound[:len(sound) // 2]
     match = timing.measure(undo(right, 1, 3), half)
@@ -127,7 +137,7 @@ def test_movie_and_subtitles_of_different_length(sound):
     assert timing.measure(early, sound).verdict == "fits"
     assert cli._fit_length(right, LENGTH) == (right, [])
     said = lambda cues, length: " ".join(cli._fit_length(cues, length)[1])
-    assert "1 lines after the end" in said(right + [(601_000, 602_000, "x")], LENGTH)
+    assert "1 line after the end of the movie: left out" in said(late, LENGTH)
     assert cli._fit_length([(700_000, 701_000, "x")], LENGTH)[0] == []
     assert "probably not for this file" in cli._length_hint(right, 7200)
     assert cli._length_hint(right, LENGTH) == ""

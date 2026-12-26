@@ -210,3 +210,24 @@ def only_the_chosen_are_checked():
         out = menu(4, f / "a.mkv", "1,2")
         assert out.index("Which ones") < out.index("Reading the sound") and "Checking 2 subtitle tracks" in out, out
         assert "German" not in out.split("Reading the sound")[1] and "Reading the sound" not in menu(4, f / "a.mkv", "0")
+
+
+@case("files", *itertools.product((True, False), (True, False), ("mkv", "mp4")))
+def removal_settings_in_a_video(duplicates, unmatched, kind):
+    """Separate file and embedded track: each setting does only its own part, and says what it did."""
+    with folder() as f:
+        cues, _ = speech(1, SECONDS)
+        faulty = [(a, b, f"<i>{t}</i> {t}" if n % 4 == 0 else t) for n, (a, b, t) in enumerate(cues)]
+        doubled = len(faulty[::4])
+        lines = moved(faulty, 2) + [((SECONDS + n) * 1000, (SECONDS + n) * 1000 + 800, f"after {n}") for n in (10, 12)]
+        video(f / "a.mkv", 1, inside=[(lines, "tur", "")])
+        (f / "a.en.srt").write_text(timing.format_srt(lines), encoding="utf-8")
+        before = (f / "a.mkv").read_bytes(), (f / "a.en.srt").read_bytes()
+        settings(REMOVE_DUPLICATE_LINES=duplicates, REMOVE_UNMATCHED_LINES=unmatched, OUTPUT_FORMAT=kind)
+        out = menu(1, f / "a.mkv", f / "a.en.srt", "")
+        _, texts = tracks(f / f"edited_a.{kind}")
+        want = [timing._words(t) for *_, t in (cues if duplicates else faulty)] + ([] if unmatched else [["after", "10"], ["after", "12"]])
+        assert len(texts) == 2 and all([timing._words(t) for *_, t in got] == want for got in texts.values()), out
+        assert out.count(f"{doubled} lines written twice but said once: second copy removed") == 2 * duplicates, out
+        assert out.count("2 lines after the end of the movie: " + ("left out" if unmatched else "kept")) == 2, out
+        assert ((f / "a.mkv").read_bytes(), (f / "a.en.srt").read_bytes()) == before

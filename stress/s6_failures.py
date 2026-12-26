@@ -118,7 +118,8 @@ def a_folder_that_cannot_be_written():
 def settings_with_mistakes():
     for change in (dict(OUTPUT_FORMAT="avi"), dict(OUTPUT_FORMAT=None), dict(FALLBACK_ENCODING="klingon"), dict(FALLBACK_ENCODING=None),
                    dict(FALLBACK_LANGUAGE="English"), dict(FALLBACK_LANGUAGE=None), dict(FIRST_LANGUAGES="eng"), dict(FIRST_LANGUAGES=None),
-                   dict(FIRST_LANGUAGES=("English",)), dict(FIRST_LANGUAGES=(1,))):
+                   dict(FIRST_LANGUAGES=("English",)), dict(FIRST_LANGUAGES=(1,)),
+                   dict(REMOVE_DUPLICATE_LINES="False"), dict(REMOVE_UNMATCHED_LINES=None)):
         settings(**change)
         out = menu("q")
         assert "What to do" in out, (change, out)
