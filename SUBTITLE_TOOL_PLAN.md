@@ -20,20 +20,25 @@ Run with: `conda activate myproject`, then `python Config_Subtitles.py`.
 
 | Option | You give it | You get |
 |---|---|---|
-| 1. Add subtitles to a video | a video, a subtitle file | `edited_<video name>.mkv` with corrected subtitles inside |
+| 1. Add subtitles to a video | a video, a subtitle file (or Enter, to correct only the tracks inside the video) | `edited_<video name>.mkv` with corrected subtitles inside |
 | 2. Check subtitle timing | a video, optionally a subtitle file | a report; no file is written. Without a subtitle file it checks the tracks inside the video |
 | 3. Do a whole folder | a folder | option 1 for every video that has a subtitle file with a matching name, then a summary |
-| 4. Convert MP4 / MKV | a video | the same movie in the other format, subtitles kept |
+| 4. Convert MP4 / MKV | a video | the same movie in the other format, subtitles checked, corrected and kept |
 
 `q` or `cancel` leaves at any prompt, as in the PDF tool.
 
 ### What options 1 and 2 show
 A report for the subtitle file: the verdict first (green, yellow or red), then the movie, the subtitles with the time of their last line, what is wrong in words, how strong the match is, and the error left in each section of the film. When the error changes during the film, it also lists the shift found in each part. Folder mode and tracks inside a video get one line each.
 
+### Every language is checked
+Options 1, 3 and 4 compare every text track inside the video with the speech, in any language, because only the times of the lines are used. A kept track that needs it is corrected in the new video; its language, title and flags stay the same. A track that does not match, or has too few lines to check, is kept as it is if chosen.
+
+Option 3 works on movies that have a subtitle file beside them. For a movie with only tracks inside, use option 1 and press Enter at the subtitle file.
+
 ### Choosing which subtitles to keep
 Before options 1, 3 and 4 write a video, they list the subtitles it can have, in alphabetical order by language, and ask which to keep: `1,2`, `1-3`, Enter for all, `0` for none, `q` to stop.
 
-- New subtitles are listed only after their timing was accepted, and are marked `new, timing checked`. Tracks already inside the video are listed without a timing check; option 2 checks those.
+- New subtitles are listed only after their timing was accepted. Tracks already inside the video show the result of their check, such as `fits` or `1.96 s too late; will be corrected`.
 - Tracks MP4 cannot hold are not listed when the new video is an MP4.
 - A track without a recognised language comes last, with a line of its text.
 - In a folder, the answer is remembered. The tool asks again only when an episode has a subtitle that was not listed before.
@@ -205,7 +210,7 @@ All commands run in the project folder, in the `myproject` conda environment.
 - adding a package, changing or deleting an original, committing or pushing.
 
 ## Results (26 December 2026)
-- `python -m pytest -q tests`: 44 passed. Covers choosing subtitles, small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
+- `python -m pytest -q tests`: 45 passed. Covers checking and correcting every language inside a video, choosing subtitles, small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
 - Option 2 on real movies: 2001 fits within 0.12 s; both Harry Potter episodes fit on all 42 tracks.
 - Option 1 on Dune with its original wrong timing recreated: found 23.976/25 and -0.52 s (by hand: -0.50 s).
 - Dune's subtitles against Harry Potter S01E01: `no reliable match`, as they should be.
@@ -215,6 +220,8 @@ All commands run in the project folder, in the `myproject` conda environment.
 - Where the time goes (Dune, 2:28:56): ffmpeg decoding the sound about 18 s, all numpy work about 2.5 s, everything else under 1 s. A faster maths package would save 2 s at most. scipy's FFT was no faster, and neither was Apple's audio decoder (5.0 s against 4.2 s for 30 minutes).
 
 - Choosing 3 of 42 tracks on both Harry Potter episodes, one with and one without language names: the new files held exactly those three.
+
+- Harry Potter S01E01 with three of its 42 languages broken in different ways (Turkish 2 s late, Japanese at the wrong speed, French with two shifts): exactly those three were found, and all fit after correction. Checking 42 tracks and converting took 11 s in total.
 
 ### Changing shifts, different cuts and lengths, on four real films
 Correct subtitles were broken on purpose; cases with scenes or cuts three times per film, at different places. "Right" means within 0.3 s.
@@ -241,7 +248,7 @@ The matching itself takes a few seconds at most.
 
 ### Known limits
 - Languages are recognised from the text only for English, Turkish, German, French, Spanish and Italian. Other unlabelled tracks stay unlabelled.
-- Styled subtitle files (`.ass`, `.ssa`, `.vtt`) lose their styling when added from a separate file. Reading `.ass` and `.vtt` was tested only on one-line samples.
+- Styled subtitle files (`.ass`, `.ssa`, `.vtt`) lose their styling when added from a separate file. Styled tracks inside a video lose it only when they are corrected; the tool says so. Reading `.ass` and `.vtt` was tested only on one-line samples.
 - Different cuts were tested by breaking the correct subtitles of real films, not with a real alternative cut.
 - Around each change, a few lines may be off. When the movie lacks a scene, about half of that scene's lines can remain, and up to 12 real lines were lost.
 - Timing that jumps back and forth every few dozen lines is normally refused, but 2 of 16 such artificial files were accepted while only partly right.

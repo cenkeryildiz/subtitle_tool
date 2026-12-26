@@ -3,6 +3,7 @@
 import builtins
 import errno
 import io
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -213,7 +214,7 @@ def test_menu_merge_convert_and_folder(movie, tmp_path, monkeypatch, capsys):
     run_menu(monkeypatch, 3, tmp_path)
     assert merged.exists()
     run_menu(monkeypatch, 2, merged, "")
-    assert "Track 1 (English, English): fits" in capsys.readouterr().out
+    assert "Track 1 (English): fits" in capsys.readouterr().out
 
     assert {p: p.read_bytes() for p in before} == before
     assert not list(tmp_path.glob(".*"))
@@ -374,7 +375,7 @@ def test_choosing_subtitles(movie, tmp_path, monkeypatch, capsys):
     kept = lambda name: [t["language"] for t in media.inspect(tmp_path / name)["subtitle"]]
 
     said = said_by(monkeypatch, capsys, 1, many, srt, "9", "2,5")       # 9 is not in the list: asked again
-    order = [line.split(".")[1].split("(")[0].strip() for line in said.splitlines() if line.strip()[:2] in
+    order = [re.match(r"\s*\d\. (\w+)", line)[1] for line in said.splitlines() if line.strip()[:2] in
              ("1.", "2.", "3.", "4.", "5.")][-5:]
     # Alphabetical; the unlabelled track is recognised from its text.
     assert order == ["English", "English", "French", "German", "Turkish"] and "numbers from 1 to 5" in said
@@ -387,6 +388,48 @@ def test_choosing_subtitles(movie, tmp_path, monkeypatch, capsys):
     before = sorted(tmp_path.iterdir())
     assert "Nothing was written" in said_by(monkeypatch, capsys, 4, many, "q")
     assert sorted(tmp_path.iterdir()) == before
+
+
+def test_every_language_inside_is_checked_and_corrected(movie, tmp_path, monkeypatch, capsys):
+    right, late = lines(1), undo(lines(1), 1, -3)
+    video, srt = tmp_path / "a.mkv", tmp_path / "a.de.srt"
+    media.write_video(media.inspect(movie), video, [(right, "tur"), (late, "fra"), (lines(2), "spa"), (right[:5], "ita")])
+    srt.write_text(timing.format_srt(late))
+    before = video.read_bytes()
+
+    def off(name):
+        """{language: error in steps of 0.3 s} for every track in a new video."""
+        info = media.inspect(tmp_path / name)
+        texts = media.read_tracks(info, info["subtitle"])
+        return {t["language"]: round((timing.parse_srt(texts[t["index"]])[0][0] - right[0][0]) / 1000 / 0.3)
+                for t in info["subtitle"]}
+
+    said = said_by(monkeypatch, capsys, 4, video)                           # converting, without the question
+    assert re.search(r"Correcting French: [23]\.\d+ s too late", said) and "Correcting Turkish" not in said
+    assert off("a.mp4")["fra"] == off("a.mp4")["tur"] == 0
+    monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", True)
+    said = said_by(monkeypatch, capsys, 1, video, srt, "1,2")
+    assert "does not match the speech" in said and "too few lines to check" in said
+    assert "late; will be corrected" in said
+    assert off("edited_a.mkv") == {"deu": 0, "fra": 0}
+    (tmp_path / "edited_a.mkv").unlink()
+    said_by(monkeypatch, capsys, 1, video, "", "1,4")                       # no file: only the tracks inside
+    assert off("edited_a.mkv") == {"fra": 0, "tur": 0}
+    (tmp_path / "edited_a.mkv").unlink()
+    said_by(monkeypatch, capsys, 3, tmp_path, "1")
+    assert off("edited_a.mkv") == {"fra": 0}
+    # The title and the flags of a corrected track are kept; a track left out of the choice is not touched.
+    (tmp_path / "good").mkdir()
+    media.write_video(media.inspect(movie), tmp_path / "good" / "b.mkv", [(right, "tur")])
+    assert "nothing to correct" in said_by(monkeypatch, capsys, 1, tmp_path / "good" / "b.mkv", "")
+    marked = tmp_path / "good" / "c.mkv"
+    subprocess.run([media._tool("ffmpeg"), "-v", "error", "-i", video, "-map", "0", "-c", "copy", "-disposition:s:1",
+                    "hearing_impaired", "-metadata:s:s:1", "title=SDH", marked], check=True)
+    said_by(monkeypatch, capsys, 4, marked, "")
+    said_by(monkeypatch, capsys, 1, marked, "", "")
+    track = media.inspect(marked.with_name("edited_c.mkv"))["subtitle"][1]
+    assert track["title"] == "SDH" and "hearing_impaired" in track["flags"] and track["language"] == "fra"
+    assert video.read_bytes() == before
 
 
 def test_choice_is_remembered_in_a_folder(movie, tmp_path, monkeypatch, capsys):

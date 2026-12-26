@@ -23,12 +23,12 @@ python Config_Subtitles.py
 
 The menu has four options:
 
-1. Add subtitles to a video, with the timing corrected.
+1. Add subtitles to a video, with the timing corrected. Press Enter at the subtitle file to correct only the ones already inside the video.
 2. Check subtitle timing. This writes no file.
 3. Do a whole folder. `Movie.mkv` is paired with `Movie.srt` or `Movie.en.srt`.
 4. Convert MP4 to MKV, or MKV to MP4.
 
-Files can be dragged into the terminal. Before a video is written, the tool lists the available subtitles by language and asks which ones to keep.
+Files can be dragged into the terminal. Before a video is written, the tool checks the timing of every subtitle track in every language, lists them, and asks which ones to keep. Tracks that are off are corrected in the new video.
 
 The original files are never changed, and the picture is never re-encoded. New videos are saved as `edited_<name>`.
 

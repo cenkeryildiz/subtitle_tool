@@ -123,6 +123,7 @@ def inspect(video):
             info[kind].append({"index": s["index"], "codec": s.get("codec_name", "unknown"),
                                "language": language_code(s.get("tags", {}).get("language")),
                                "title": s.get("tags", {}).get("title", ""),
+                               "flags": {k for k, on in s.get("disposition", {}).items() if on},
                                "channels": s.get("channels", 0), "layout": s.get("channel_layout", ""),
                                "start": float(s.get("start_time") or 0)})
     if not info["video"]:
@@ -221,14 +222,15 @@ def free_name(path):
     return candidate
 
 
-def write_video(info, output, new_subtitles=(), keep=None, labels=None):
+def write_video(info, output, new_subtitles=(), keep=None, labels=None, corrected=None):
     """Write a new video beside nothing else; returns (path, notes for the user).
 
     new_subtitles is [(cues, language)]; they come first. keep lists the track
     indexes to keep from the video, None for all. When either is given, the first
     subtitle is the one shown by default. labels is {track index: language} for tracks that have none.
+    corrected is {track index: cues} for tracks whose timing is replaced.
     """
-    output, labels, notes = Path(output), labels or {}, []
+    output, labels, corrected, notes = Path(output), labels or {}, corrected or {}, []
     mp4 = output.suffix.lower() == ".mp4"
     kept = [t for t in info["subtitle"] if keep is None or t["index"] in keep]
     if mp4:
@@ -251,7 +253,8 @@ def write_video(info, output, new_subtitles=(), keep=None, labels=None):
 
     with tempfile.TemporaryDirectory() as folder:
         inputs, maps, codecs = ["-i", info["path"]], [], ["-c", "copy"]
-        for n, (cues, _) in enumerate(new_subtitles):
+        replaced = [t["index"] for t in kept if t["index"] in corrected]
+        for n, cues in enumerate([cues for cues, _ in new_subtitles] + [corrected[i] for i in replaced]):
             srt = Path(folder, f"{n}.srt")
             srt.write_text(sub_timing.format_srt(cues), encoding="utf-8")
             inputs += ["-i", srt]
@@ -271,13 +274,20 @@ def write_video(info, output, new_subtitles=(), keep=None, labels=None):
                        f"-metadata:s:s:{n}", f"title={LANGUAGE_NAMES.get(language, language)}",
                        f"-disposition:s:{n}", "default" if n == 0 else "0"]
         for n, t in enumerate(kept, len(new_subtitles)):
-            maps += ["-map", f"0:{t['index']}"]
-            if not mp4 and t["codec"] == "mov_text":
-                codecs += [f"-c:s:{n}", "srt"]
-            if t["index"] in labels:
-                codecs += [f"-metadata:s:s:{n}", f"language={labels[t['index']]}"]
+            i, language = t["index"], labels.get(t["index"], t["language"])
+            if i in corrected:
+                maps += ["-map", f"{len(new_subtitles) + replaced.index(i) + 1}:0"]
+                codecs += [f"-metadata:s:s:{n}", f"title={t['title']}"]
+            else:
+                maps += ["-map", f"0:{i}"]
+                if not mp4 and t["codec"] == "mov_text":
+                    codecs += [f"-c:s:{n}", "srt"]
+            if language and (i in corrected or i in labels):
+                codecs += [f"-metadata:s:s:{n}", f"language={language}"]
+            flags = set(t["flags"])
             if new_subtitles or keep is not None:
-                codecs += [f"-disposition:s:{n}", "+default" if n == 0 else "-default"]
+                flags = flags - {"default"} | ({"default"} if n == 0 else set())
+            codecs += [f"-disposition:s:{n}", "+".join(sorted(flags)) or "0"]
         if mp4:
             codecs += ["-c:s", "mov_text", "-movflags", "+faststart"]
         elif info["path"].suffix.lower() == ".mkv":

@@ -138,6 +138,11 @@ def _language_name(code):
     return media.LANGUAGE_NAMES.get(code, code or "Unknown language")
 
 
+def _title(track, language):
+    """The track's title, unless it only repeats the language."""
+    return "" if track["title"].lower() == _language_name(language).lower() else track["title"]
+
+
 def _language(path, cues):
     """From the file name (Movie.en.srt), else the text, else the setting."""
     ending = path.stem.rpartition(".")[2].lower()
@@ -275,9 +280,24 @@ def _inside(info):
     return texts, languages, labels
 
 
-def _already_fits(texts, languages, wanted, sound):
-    return any(languages[i] == wanted and timing.measure(timing.parse_srt(text), sound).verdict == "fits"
-               for i, text in texts.items())
+def _check_inside(texts, sound):
+    """Compare every text track inside the video with the speech: {track index: Match}."""
+    if texts:
+        print(f"  Checking the {len(texts)} subtitle track(s) inside the video...")
+    return {i: timing.measure(timing.parse_srt(text), sound) for i, text in texts.items()}
+
+
+def _already_fits(languages, matches, wanted):
+    return any(languages[i] == wanted and match.verdict == "fits" for i, match in matches.items())
+
+
+def _status(match):
+    """A few words for the list of subtitles."""
+    if match is None:
+        return "not checked"
+    return {"fits": "fits", "fixable": f"{_problem(match)}; will be corrected",
+            "different cut": "different cut, cannot be corrected", "no match": "does not match the speech",
+            "too few lines": "too few lines to check"}[match.verdict]
 
 
 def _prepare(path, info, sound, full=True):
@@ -322,7 +342,7 @@ def _picked(answer, count):
     return sorted(picked)
 
 
-def _choose(info, output, new, texts, languages, before=None):
+def _choose(info, output, new, texts, languages, matches, before=None):
     """Let the user pick the subtitles to keep: (new ones, track indexes), or None if cancelled.
 
     new is [(cues, language)]. before remembers the answers in folder mode, so
@@ -335,10 +355,10 @@ def _choose(info, output, new, texts, languages, before=None):
     if not cfg.ASK_WHICH_SUBTITLES or len(new) + len(old) < 2:
         return new, keep_all
 
-    rows = [(_language_name(language), "new, timing checked", ("new", n)) for n, (_, language) in enumerate(new)]
+    rows = [(_language_name(language), "new", ("new", n)) for n, (_, language) in enumerate(new)]
     for t in old:
         language = languages.get(t["index"], t["language"])
-        about = t["title"]
+        about = _title(t, language)
         if not language and t["index"] in texts:        # no name to show: let the user recognise the text
             cues = timing.parse_srt(texts[t["index"]])
             about = f'"{" ".join(cues[len(cues) // 2][2].split())[:50]}"' if cues else "empty"
@@ -351,8 +371,9 @@ def _choose(info, output, new, texts, languages, before=None):
         print("  Keeping, as you chose before: " + (", ".join(rows[n][0] for n in picked) or "none"))
     else:
         print("\n  Subtitles for the new video:")
-        for n, (name, about, _) in enumerate(rows, 1):
-            print(f"    {n:2}. {name}{f'  ({about})' if about else ''}")
+        for n, (name, about, (kind, i)) in enumerate(rows, 1):
+            status = "timing checked" if kind == "new" else _status(matches.get(i))
+            print(f"    {n:2}. {name + (f' ({about})' if about else ''):28}  {status}")
         while True:
             answer = _prompt("  Which ones to keep? (for example 1,2 or 1-3; Enter = all, 0 = none): ")
             if answer is None:
@@ -370,12 +391,29 @@ def _choose(info, output, new, texts, languages, before=None):
     return [new[n] for kind, n in ids if kind == "new"], [n for kind, n in ids if kind == "old"]
 
 
-def _write(info, output, *args):
+def _write(info, output, new, texts, languages, labels, matches, before=None):
+    """Ask what to keep, correct the kept tracks that need it, and write. False when the user cancelled."""
+    chosen = _choose(info, output, new, texts, languages, matches, before)
+    if chosen is None:
+        return False
+    new, keep = chosen
+    corrected = {}
+    for t in info["subtitle"]:
+        match = matches.get(t["index"])
+        if match and match.verdict == "fixable" and (keep is None or t["index"] in keep):
+            cues = timing.retime(timing.parse_srt(texts[t["index"]]), match)
+            corrected[t["index"]] = _fit_length(cues, info["duration"])[0]
+            language = languages[t["index"]]
+            title = _title(t, language)
+            print(f"  Correcting {_language_name(language)}{f' ({title})' if title else ''}: {_problem(match)}")
+            if t["codec"] in ("ass", "ssa"):
+                print("  Note: this track had its own styling, which is lost by correcting it.")
     print("  Writing the new video...")
-    path, notes = media.write_video(info, output, *args)
+    path, notes = media.write_video(info, output, new, keep, labels, corrected)
     for note in notes:
         print(f"  Note: {note}")
     print(f"  Saved: {path}")
+    return True
 
 
 def _output(video, name):
@@ -398,28 +436,35 @@ def add_subtitles():
     video = _ask_file("Video: ", cfg.VIDEO_EXTS, "MOVIE_FILE")
     if video is None:
         return
-    subtitle = _ask_file("Subtitle file: ", cfg.SUBTITLE_EXTS, "SUBTITLE_FILE")
+    subtitle = _ask_file("Subtitle file (press Enter to correct only the ones inside the video): ",
+                         cfg.SUBTITLE_EXTS, "SUBTITLE_FILE", optional=True)
     if subtitle is None:
         return
     output = _edited_name(video)
     info, sound = _open(video)
-    cues, language = _prepare(subtitle, info, sound)
-    if cues is None:
-        print("  Nothing was written.")
-        return
+    new = []
+    if subtitle:
+        cues, language = _prepare(subtitle, info, sound)
+        if cues is None:
+            print("  Nothing was written.")
+            return
+        new = [(cues, language)]
     texts, languages, labels = _inside(info)
-    if _already_fits(texts, languages, language, sound):
+    matches = _check_inside(texts if cfg.KEEP_EXISTING_SUBTITLES or not new else {}, sound)
+    if not new and not any(m.verdict == "fixable" for m in matches.values()):
+        for i, match in matches.items():
+            print(f"    {_language_name(languages[i])}: {_status(match)}")
+        print("  There is nothing to correct inside this video. Nothing was written.")
+        return
+    if new and _already_fits(languages, matches, language):
         print(f"  Note: the video already has {_language_name(language)} subtitles that fit.")
         if not cfg.ASK_WHICH_SUBTITLES:
             answer = _prompt("  Add these too? (y/n): ")
             if answer is None or answer.lower() not in ("y", "yes"):
                 print("  Nothing was written.")
                 return
-    chosen = _choose(info, output, [(cues, language)], texts, languages)
-    if chosen is None:
+    if not _write(info, output, new, texts, languages, labels, matches):
         print("  Nothing was written.")
-        return
-    _write(info, output, *chosen, labels)
 
 
 def check_timing():
@@ -441,8 +486,9 @@ def check_timing():
             result = describe(timing.measure(timing.parse_srt(texts[t["index"]]), sound))
         else:
             result = "picture-based, cannot be checked"
-        title = f", {t['title']}" if t["title"] else ""
-        print(f"  Track {n} ({_language_name(languages.get(t['index'], t['language']))}{title}): {result}")
+        language = languages.get(t["index"], t["language"])
+        title = _title(t, language)
+        print(f"  Track {n} ({_language_name(language)}{f', {title}' if title else ''}): {result}")
     if not info["subtitle"]:
         print("  There are no subtitles inside this video.")
 
@@ -492,19 +538,19 @@ def _do_one(video, own, before):
         return "skipped: already done earlier"
     info, sound = _open(video)
     texts, languages, labels = _inside(info)
+    matches = _check_inside(texts, sound)
     good = []
     for path in own:
         cues, language = _prepare(path, info, sound, full=False)
-        if cues and _already_fits(texts, languages, language, sound):
+        if cues and _already_fits(languages, matches, language):
             print(f"  Not needed: the video already has {_language_name(language)} subtitles that fit.")
         elif cues:
             good.append((cues, language))
-    if not good:
-        return "nothing to add"
-    chosen = _choose(info, _edited_name(video), good, texts, languages, before)
-    if chosen is None:
+    wrong_inside = cfg.KEEP_EXISTING_SUBTITLES and any(m.verdict == "fixable" for m in matches.values())
+    if not good and not wrong_inside:
+        return "nothing to add or correct"
+    if not _write(info, _edited_name(video), good, texts, languages, labels, matches, before):
         return None
-    _write(info, _edited_name(video), *chosen, labels)
     return f"saved as {_edited_name(video).name}"
 
 
@@ -518,11 +564,15 @@ def convert():
     info = media.inspect(video)
     output = _output(video, video.stem + target)
     texts, languages, labels = _inside(info)
-    chosen = _choose(info, output, [], texts, languages)
-    if chosen is None:
+    matches = {}
+    if texts and cfg.KEEP_EXISTING_SUBTITLES:
+        try:
+            print("  Reading the sound (up to a minute for a long movie)...")
+            matches = _check_inside(texts, media.loudness(info))
+        except media.MediaError as e:       # the video can still be converted
+            print(f"  Note: the subtitles are not checked. {e}")
+    if not _write(info, output, [], texts, languages, labels, matches):
         print("  Nothing was written.")
-        return
-    _write(info, output, *chosen, labels)
 
 
 def main():
