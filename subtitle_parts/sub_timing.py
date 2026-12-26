@@ -25,12 +25,17 @@ LONG_STRETCH = 300          # seconds without subtitles before it is worth a loo
 SPEAKING_MINUTES = 8        # and minutes of it that must sound like speech; breathing and effects can fool a few
 MAX_PIECES = 10             # a file that needs more corrections than this is not trusted
 RIVAL = 0.4                 # a second shift this close to the best means many lines are still wrong
+SAME_MOMENT = 300           # ms; nobody says a line again this soon after starting it
+AT_ONCE = 500               # ms; a copy this soon after a line may be the same line shown twice
+ENOUGH_COPIES = 5           # the sound cannot settle fewer than this; they are kept
+SAID_AGAIN = 0.5            # extra speech behind doubled lines: 0 = said once, 1 = said twice
 MIN_LINES = 20              # fewer spoken lines than this cannot be judged
 FILM, PAL = 24000 / 1001, 25
 RATIOS = (1, FILM / PAL, 24 / PAL, PAL / FILM, PAL / 24, FILM / 24, 24 / FILM)
 
 _TIME = r"(\d+):(\d\d):(\d\d)[,.](\d{1,3})"
 _CUE = re.compile(rf"^[ \t]*(?:\d+[ \t]*\n[ \t]*)?{_TIME}[ \t]*-->[ \t]*{_TIME}[^\n]*\n?", re.M)
+_NOT_WORDS = re.compile(r"\[[^\]]*\]|\([^)]*\)")
 _NOT_SPOKEN = re.compile(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>|\{[^}]*\}|[♪♫#\-\s]")
 
 # Words common in one language and rare in the others.
@@ -54,6 +59,12 @@ class Match:
     pieces: list = field(default_factory=list)      # different cut: (from this original time, shift), in seconds
     skip: list = field(default_factory=list)        # (first, last) original times of lines whose scene is missing
     sections: list = field(default_factory=list)    # (start, end, error left in seconds, "ok" / "wrong" / "unclear")
+    lines: list = field(default_factory=list)       # from check(): the corrected subtitle lines
+    repeats: int = 0        # from check(): how many repeated lines were taken out
+
+    @property
+    def needs_work(self):
+        return self.verdict == "fixable" or self.repeats > 0
 
 
 def decode(data):
@@ -103,6 +114,128 @@ def retime(cues, match):
         if b > a:
             moved.append((a, b, text))
     return sorted(moved, key=lambda c: c[0])
+
+
+def _words(text):
+    # Lowercase after splitting: "İ" becomes two characters, and the second one would split the word.
+    return [word.lower() for word in re.findall(r"\w+", re.sub(r"<[^>]*>|\{[^}]*\}", "", text))]
+
+
+def _once(text):
+    """The text without a second copy of itself, as in "<i>Come in!</i> Come in!". Says nothing about the sound."""
+    def single(part):
+        for pattern in (r"(?P<start>[^<]*)(?P<styled><(\w+)[^>]*>[^<]+</\3>)(?P<plain>[^<]+)",
+                        r"(?P<start>)(?P<plain>[^<]+)(?P<styled><(\w+)[^>]*>[^<]+</\4>)\s*"):
+            m = re.fullmatch(pattern, part)
+            if m and _words(m["styled"]) and _words(m["styled"]) == _words(m["plain"]):
+                return m["start"] + m["styled"]
+        return part
+    around = re.fullmatch(r"(<(\w+)[^>]*>)(.+)(</\2>\s*)", text, re.S)
+    if around and f"</{around[2]}" not in around[3]:         # all of it is inside one tag
+        return around[1] + _once(around[3]) + around[4]
+    whole = single(text)
+    if whole == text:
+        whole = "\n".join(single(line) for line in text.split("\n"))
+    words = _words(whole)
+    half = len(words) // 2
+    # The same without formatting. A dash at the start of a line means two speakers.
+    if half and words == words[:half] * 2 and not re.search(r"[<{]|^\s*[-–—]", whole, re.M):
+        whole = whole[:list(re.finditer(r"\w+", whole))[half].start()].rstrip(" -\n\"'“„«(¡¿")
+    return whole
+
+
+def _syllables(loudness):
+    """Running count of the peaks in the sound that stand out from the 20 s around them."""
+    smooth = np.convolve(loudness, np.ones(3) / 3, "same")
+    peak = np.zeros(len(loudness), bool)
+    peak[1:-1] = (smooth[1:-1] > smooth[:-2]) & (smooth[1:-1] >= smooth[2:])
+    around = np.pad(loudness, 10 * RATE, "edge")
+    low, high = np.percentile(np.lib.stride_tricks.sliding_window_view(around, 20 * RATE)[::RATE], [10, 95], axis=1)
+    limit = np.repeat(low + 0.45 * (high - low), RATE)[:len(loudness)]
+    return np.concatenate([[0], np.cumsum(peak & (smooth > limit))])
+
+
+def _without_copies(cues, loudness):
+    """(lines, number of copies taken out): text written twice that the sound shows is said once.
+
+    One line cannot settle this, as music and other voices add sound. All doubled
+    lines of a track together can: they are compared with its ordinary lines, which
+    show how much speech goes with how much text.
+    """
+    once = [_once(text) for _, _, text in cues]
+    kinds = {"styled": [], "plain": [], "next": []}         # each group: (first line, last line)
+    n = 0
+    while n < len(cues):
+        last = n
+        while (last + 1 < len(cues) and _words(cues[n][2]) and _words(cues[last + 1][2]) == _words(cues[n][2])
+               and cues[last + 1][0] - cues[last][1] <= AT_ONCE):
+            last += 1
+        if last > n:
+            kinds["next"].append((n, last))
+        for k in range(n, last + 1):
+            if once[k] != cues[k][2]:
+                tags = [text.count("<") for text in (once[k], cues[k][2])]
+                # A copy that differs in its formatting is one kind of fault, the same words again another.
+                same = tags[0] == tags[1] and (not tags[0] or re.match(r"\s*<.*>\s*$", cues[k][2], re.S))
+                kinds["plain" if same else "styled"].append((k, k))
+        n = last + 1
+    if all(len(group) < ENOUGH_COPIES for group in kinds.values()):
+        return cues, 0
+
+    count = _syllables(loudness)
+    at = lambda ms, more: min(max(0, ms * RATE // 1000 + more), len(loudness))
+    heard = lambda a, b: int(count[at(b, 10)] - count[at(a, -5)])
+    size = lambda text: len("".join(_words(_NOT_WORDS.sub("", text))))
+    doubled = {k for group in kinds.values() for first, last in group for k in range(first, last + 1)}
+    usual = [(size(text), heard(a, b)) for k, (a, b, text) in enumerate(cues) if k not in doubled and size(text)]
+    if len(usual) < MIN_LINES or np.std([x for x, _ in usual]) < 1:
+        return cues, 0
+    per_letter, start = np.polyfit(*np.array(usual, float).T, 1)
+    if per_letter <= 0:
+        return cues, 0
+
+    lines, gone = list(cues), 0
+    for group in kinds.values():
+        group = [(first, last, size(once[first])) for first, last in group]
+        expected = per_letter * sum(letters for *_, letters in group)
+        if len(group) < ENOUGH_COPIES or not expected:
+            continue
+        extra = sum(heard(cues[first][0], cues[last][1]) - start for first, last, _ in group) / expected - 1
+        if extra >= SAID_AGAIN:
+            continue
+        for first, last, _ in group:
+            # The words stay on screen until the last copy would have ended.
+            lines[first] = (cues[first][0], cues[last][1], lines[first][2] if last > first else once[first])
+            lines[first + 1:last + 1] = [None] * (last - first)
+            gone += max(1, last - first)
+    return [line for line in lines if line], gone
+
+
+def _join_copies(cues):
+    """Join copies of a line that start at the same moment."""
+    joined = []
+    for a, b, text in cues:
+        if joined and a - joined[-1][0] < SAME_MOMENT and _words(text) and _words(text) == _words(joined[-1][2]):
+            joined[-1] = (joined[-1][0], max(joined[-1][1], b), joined[-1][2])
+        else:
+            joined.append((a, b, text))
+    return joined
+
+
+def check(cues, loudness):
+    """measure(), with the corrected lines in .lines and the number of copies taken out in .repeats.
+
+    loudness may be None; then the timing is not checked, and only copies at the same moment are taken out.
+    """
+    match = Match("not checked") if loudness is None else measure(cues, loudness)
+    placed = retime(cues, match) if match.verdict == "fixable" else cues
+    lines = _join_copies(placed)
+    match.repeats = len(placed) - len(lines)
+    if match.verdict in ("fits", "fixable"):
+        lines, gone = _without_copies(lines, loudness)
+        match.repeats += gone
+    match.lines = lines
+    return match
 
 
 def language_of(text):

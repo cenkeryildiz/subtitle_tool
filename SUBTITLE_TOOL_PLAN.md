@@ -30,15 +30,29 @@ Run with: `conda activate myproject`, then `python Config_Subtitles.py`.
 ### What options 1 and 2 show
 A report for the subtitle file: the verdict first (green, yellow or red), then the movie, the subtitles with the time of their last line, what is wrong in words, how strong the match is, and the error left in each section of the film. When the error changes during the film, it also lists the shift found in each part. Folder mode and tracks inside a video get one line each.
 
-### Every language is checked
-Options 1, 3 and 4 compare every text track inside the video with the speech, in any language, because only the times of the lines are used. A kept track that needs it is corrected in the new video; its language, title and flags stay the same. A track that does not match, or has too few lines to check, is kept as it is if chosen.
+### Choose first, then check
+Options 1, 3 and 4, and option 2 without a subtitle file, first list the subtitles and ask which ones to use. Only then is the sound read, and only the chosen ones are checked and corrected. This works in any language, because only the times of the lines are used. A corrected track keeps its language, title and flags. A track that does not match, or has too few lines to check, is kept as it is.
 
 Option 3 works on movies that have a subtitle file beside them. For a movie with only tracks inside, use option 1 and press Enter at the subtitle file.
 
-### Choosing which subtitles to keep
-Before options 1, 3 and 4 write a video, they list the subtitles it can have, in alphabetical order by language, and ask which to keep: `1,2`, `1-3`, Enter for all, `0` for none, `q` to stop.
+### Repeated lines
+Some files have a line written twice that is said once, such as `<i>Come in!</i> Come in!`. The text alone cannot show whether it is said twice, so the sound decides.
 
-- New subtitles are listed only after their timing was accepted. Tracks already inside the video show the result of their check, such as `fits` or `1.96 s too late; will be corrected`.
+1. The candidates of a track are collected in three groups: one copy formatted and one plain; the same words twice in one entry; the same entry again within 0.5 s.
+2. The peaks in the sound (roughly syllables) are counted behind the ordinary lines of the track. This gives the usual amount of speech for a given amount of text.
+3. For each group, the speech behind it is compared with that. 0 means there is enough for saying the lines once, 1 for saying them twice. Below 0.5, one copy is kept. The words stay on screen until the last copy would have ended.
+
+- A group of fewer than 5 is always kept. One line cannot be judged: tried on single lines, half of the false copies looked like real repeats, because music and other voices add sound.
+- Two lines that start with a dash are two speakers and are never candidates.
+- The same line twice within 0.3 s of each other is joined without looking at the sound.
+- Styled tracks (`.ass`) inside a video are left alone unless their timing is wrong, as they repeat lines on purpose for outlines and effects.
+- It uses only the text and the loudness, so it is the same on every system and needs no track in the film's own language.
+
+Other lines without speech, such as translated signs, are not removed. Loudness cannot tell them apart from quiet dialogue.
+
+### Choosing which subtitles to use
+There are two lists with one numbering: first the languages in `FIRST_LANGUAGES` (English and Turkish), then the others, each in alphabetical order. Every line says `embedded` or `separate file: <name>`. A first language that is missing is shown as `not available`. The answer is `1,2`, `1-3`, Enter for all, `0` for none, or `q` to stop.
+
 - Tracks MP4 cannot hold are not listed when the new video is an MP4.
 - A track without a recognised language comes last, with a line of its text.
 - In a folder, the answer is remembered. The tool asks again only when an episode has a subtitle that was not listed before.
@@ -66,6 +80,7 @@ These come first in the file. `None` means the tool asks when it runs. A path th
 |---|---|---|
 | `OUTPUT_FORMAT` | `"mkv"` | format written by options 1 and 3 |
 | `ASK_WHICH_SUBTITLES` | `True` | list the subtitles and ask which to keep; `False` keeps them all |
+| `FIRST_LANGUAGES` | `("eng", "tur")` | listed first, above the other languages |
 | `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video |
 | `NAME_UNLABELLED_TRACKS` | `True` | write the language on tracks that have none |
 | `FALLBACK_LANGUAGE` | `"eng"` | used when neither the file name nor the text shows the language |
@@ -210,7 +225,7 @@ All commands run in the project folder, in the `myproject` conda environment.
 - adding a package, changing or deleting an original, committing or pushing.
 
 ## Results (26 December 2026)
-- `python -m pytest -q tests`: 45 passed. Covers checking and correcting every language inside a video, choosing subtitles, small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
+- `python -m pytest -q tests`: 46 passed. Covers finding doubled text, checking and correcting every language inside a video, choosing subtitles, small shifts per part, slow drift, missing parts, different cuts, different lengths, the Windows differences, the error messages, the report, paths taken from the settings, all seven speed ratios with two shifts each, a wrong file, a different cut, text encodings, every menu option, an interrupted write, and originals left unchanged.
 - Option 2 on real movies: 2001 fits within 0.12 s; both Harry Potter episodes fit on all 42 tracks.
 - Option 1 on Dune with its original wrong timing recreated: found 23.976/25 and -0.52 s (by hand: -0.50 s).
 - Dune's subtitles against Harry Potter S01E01: `no reliable match`, as they should be.
@@ -243,10 +258,39 @@ Correct subtitles were broken on purpose; cases with scenes or cuts three times 
 
 The matching itself takes a few seconds at most.
 
+### Repeated lines, on the same four films
+
+| Doubled lines of one track | Extra speech (0 = once, 1 = twice) |
+|---|---|
+| Harry Potter episode 1, Turkish (25 entries) | -0.23 |
+| Harry Potter episode 2, Turkish (23) | 0.36 |
+| Harry Potter episode 2, Ukrainian (18) | 0.16 |
+| real repeats, 5 or more in a track (38 tracks) | 0.78 or more, usually about 2 |
+
+Only those three tracks are changed; the other 83 are not. False copies were also planted in all 86 tracks. With 25 of them in a track they were found in 99% of the tracks (formatted and plain copy, or one line shown in two parts) and 94% (same words twice), with 10 in 76 to 95%. A copy shown after the line has been said was found in only 42%, because the next voice fills that time. What is not found is kept.
+
+### Stress suite
+`python stress/run_stress.py` runs 313 generated cases in about a minute. `--films FOLDER` breaks the subtitles of real films on purpose and checks the repair; the films are only read. `python stress/mutations.py` breaks 21 things in a copy of the tool, one at a time, and each must be noticed.
+
+| Family | Cases | Covers |
+|---|---|---|
+| timing | 88 | right subtitles left alone, seven speeds, delays, changing shifts, drift, missing scenes, other films refused, noise, empty and odd input |
+| repeats | 127 | false copies cut, real repeats kept, small groups kept, any script and formatting |
+| reading | 33 | damaged files, encodings, formats, files that are not subtitles |
+| choice | 14 | every number leads to its subtitle, wrong answers, memory in a folder |
+| files | 39 | containers, video and sound formats, odd file names, late sound, gaps in the sound, whole folders, settings |
+| failures | 12 | cut and damaged videos, stopping at every question, errors in every step, mistakes in the settings |
+
+Results on 26 December 2026: 313 of 313 passed, 21 of 21 mistakes noticed, and all four real films passed. Bugs it found, now fixed:
+- A gap in the sound track moved everything after it forward, so right subtitles would have been "corrected" to wrong times.
+- A Turkish line with "İ" could stop the check for repeated lines with an error.
+- A mistake in `FIRST_LANGUAGES` was not explained.
+
 ### Ideas from other projects
 [ffsubsync](https://github.com/smacke/ffsubsync), [alass](https://github.com/kaegi/alass) and [LAPSE](https://github.com/Schwponaco-org/lapse) were read for their approach. The idea of a price on each change of shift comes from alass. No code was copied. They recognise speech with a voice detector; this tool compares loudness, which needs no extra package.
 
 ### Known limits
+- A single false copy, a copy in different words, or on-screen text that nobody says, is not removed. In a track with many false copies, a line that is really said twice and written the same way is cut to one.
 - Languages are recognised from the text only for English, Turkish, German, French, Spanish and Italian. Other unlabelled tracks stay unlabelled.
 - Styled subtitle files (`.ass`, `.ssa`, `.vtt`) lose their styling when added from a separate file. Styled tracks inside a video lose it only when they are corrected; the tool says so. Reading `.ass` and `.vtt` was tested only on one-line samples.
 - Different cuts were tested by breaking the correct subtitles of real films, not with a real alternative cut.

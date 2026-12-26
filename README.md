@@ -28,7 +28,7 @@ The menu has four options:
 3. Do a whole folder. `Movie.mkv` is paired with `Movie.srt` or `Movie.en.srt`.
 4. Convert MP4 to MKV, or MKV to MP4.
 
-Files can be dragged into the terminal. Before a video is written, the tool checks the timing of every subtitle track in every language, lists them, and asks which ones to keep. Tracks that are off are corrected in the new video.
+Files can be dragged into the terminal. The tool lists the subtitles inside the video and the separate files, English and Turkish first, and asks which ones to keep. It then checks the chosen ones against the sound and corrects those that are off in the new video.
 
 The original files are never changed, and the picture is never re-encoded. New videos are saved as `edited_<name>`.
 
@@ -38,6 +38,7 @@ The original files are never changed, and the picture is never re-encoded. New v
 - subtitles made for another frame rate, or an error that grows during the film
 - a different shift in each part of the film, up to 10 parts
 - scenes that are missing from the subtitles or from the movie
+- lines that are written twice, when a track has at least 5 and the sound shows they are said once
 
 This is a report for subtitles that were 0.5 s late for the first 30 minutes and 1 s early for the last 30:
 
@@ -66,6 +67,7 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 |---|---|---|
 | `OUTPUT_FORMAT` | `"mkv"` | `"mkv"` for VLC, `"mp4"` for Apple's own apps |
 | `ASK_WHICH_SUBTITLES` | `True` | ask which subtitles to keep; `False` keeps them all |
+| `FIRST_LANGUAGES` | `("eng", "tur")` | listed first, above the other languages |
 | `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video |
 | `NAME_UNLABELLED_TRACKS` | `True` | write the language on tracks that have none |
 | `FALLBACK_LANGUAGE` | `"eng"` | used when the language cannot be recognised |
@@ -75,6 +77,7 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 
 - A few lines around each change of shift can still be wrong.
 - Timing cannot be measured where nobody speaks.
+- Text that nobody says, such as a translated sign, is not removed.
 - `.ass`, `.ssa` and `.vtt` files lose their styling when they are added.
 - MP4 cannot hold picture-based subtitles (PGS, VobSub).
 
@@ -85,9 +88,10 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 ```sh
 conda install -n myproject -c conda-forge pytest
 python -m pytest -q tests
+python stress/run_stress.py
 ```
 
-The tests generate their own small videos.
+The tests and the stress suite generate their own small videos. The plan describes what the stress suite covers.
 
 ## Licence
 

@@ -147,8 +147,7 @@ def loudness(info):
     else:
         raise MediaError(f"The sound track of {info['path'].name} is silent, so there is no speech to compare with.",
                          "Play the file to check its sound, or use another version of the movie.")
-    late = max(0, round((track["start"] - info["start"]) * sub_timing.RATE))
-    return np.concatenate([np.full(late, values[0]), values])
+    return values
 
 
 def _decode_loudness(video, index, mix):
@@ -157,7 +156,8 @@ def _decode_loudness(video, index, mix):
     with tempfile.TemporaryFile() as errors:
         ffmpeg = subprocess.Popen(
             [_tool("ffmpeg"), "-v", "error", "-i", str(video), "-map", f"0:{index}", "-vn", "-sn", "-dn",
-             "-af", mix + "highpass=f=200,lowpass=f=3500", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+             # First: silence where the sound starts late or has a gap, so that what follows keeps its time.
+             "-af", "aresample=async=1:first_pts=0," + mix + "highpass=f=200,lowpass=f=3500", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
         try:
             while block := ffmpeg.stdout.read(frame * 2 * 3000):    # one minute at a time

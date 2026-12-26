@@ -30,7 +30,7 @@ def no_saved_paths(monkeypatch):
 
 def lines(seed, count=120):
     starts = np.sort(np.random.default_rng(seed).uniform(5, LENGTH - 5, count))
-    return [(int(s * 1000), int(s * 1000) + 900, "you and the one that is what it was") for s in starts]
+    return [(int(s * 1000), int(s * 1000) + 900, f"you and the one that is what it was {n}") for n, s in enumerate(starts)]
 
 
 def undo(cues, ratio, shift):
@@ -166,6 +166,17 @@ def test_report(sound, capsys):
     assert "2 different shifts" in cut and "Shifts found" in cut and "20.0" in cut and "\033" not in cut
 
 
+def test_finding_text_that_is_written_twice():
+    """Only finds candidates; whether they are cut is decided by the sound (stress/s2_repeats.py)."""
+    once = timing._once
+    assert once("<i>Come in!</i> Come in!") == once("Come in! <i>Come in!</i>") == "<i>Come in!</i>"
+    assert once("<i>- What?</i> -What?\n<i>- Who?</i> -Who?") == "<i>- What?</i>\n<i>- Who?</i>"
+    assert once("Password, <i>caput draconis.</i> caput draconis.") == "Password, <i>caput draconis.</i>"
+    assert once("<font size=\"57\"><i>İyi!</i> İyi!</font>") == "<font size=\"57\"><i>İyi!</i></font>"
+    for kept in ("- Bye.\n- Bye.", "<i>Come</i> in!", "<i>No!</i> No, no!", "<i>No!</i>\n<i>No!</i>", "[man] Go!\nGo!"):
+        assert once(kept) == kept
+
+
 def test_reading():
     text = "1\r\n00:00:01,500 --> 00:00:02,000\r\nİyi günler\r\n\r\n2\r\n0:00:03.5 --> 0:00:04.000\r\nşöyle\r\n"
     for data in (text.encode("utf-8-sig"), text.encode("utf-16"), text.encode("cp1254")):
@@ -288,11 +299,13 @@ def test_bad_video_is_explained(movie, tmp_path, monkeypatch, capsys):
     def make(*args):
         subprocess.run([media._tool("ffmpeg"), "-v", "error", "-y", *args, video], check=True)
     make("-i", movie, "-an", "-c", "copy")
-    assert "has no sound" in said_by(monkeypatch, capsys, 2, video, "")
+    srt = tmp_path / "a.srt"
+    srt.write_text(timing.format_srt(lines(1)))
+    assert "has no sound" in said_by(monkeypatch, capsys, 2, video, srt)
     make("-i", movie, "-vn", "-c", "copy")
     assert "contains no video, only sound" in said_by(monkeypatch, capsys, 4, video)
     make("-f", "lavfi", "-i", "color=black:s=64x64:d=2", "-f", "lavfi", "-i", "anullsrc=d=2", "-c:v", "ffv1")
-    assert "is silent" in said_by(monkeypatch, capsys, 2, video, "")
+    assert "is silent" in said_by(monkeypatch, capsys, 2, video, srt)
     said = said_by(monkeypatch, capsys, 4, video)
     assert "video format (ffv1)" in said and "What to do: Keep it as MKV" in said and "not changed" in said
 
@@ -374,16 +387,21 @@ def test_choosing_subtitles(movie, tmp_path, monkeypatch, capsys):
     srt.write_text(timing.format_srt(lines(1)))
     kept = lambda name: [t["language"] for t in media.inspect(tmp_path / name)["subtitle"]]
 
-    said = said_by(monkeypatch, capsys, 1, many, srt, "9", "2,5")       # 9 is not in the list: asked again
+    said = said_by(monkeypatch, capsys, 1, many, srt, "9", "3,5")       # 9 is not in the list: asked again
     order = [re.match(r"\s*\d\. (\w+)", line)[1] for line in said.splitlines() if line.strip()[:2] in
              ("1.", "2.", "3.", "4.", "5.")][-5:]
-    # Alphabetical; the unlabelled track is recognised from its text.
-    assert order == ["English", "English", "French", "German", "Turkish"] and "numbers from 1 to 5" in said
+    # English and Turkish first, then the others; the unlabelled track is recognised from its text.
+    assert order == ["English", "English", "Turkish", "French", "German"]
+    listed = said[said.index("English and Turkish:"):]
+    assert re.search(r"5\. German +separate file: a\.de\.srt", listed) and re.search(r"3\. Turkish +embedded\n", listed)
+    assert listed.index("Turkish  ") < listed.index("Other languages:") < listed.index("French") < listed.index("Reading the sound")
+    assert "French" not in listed[listed.index("Reading the sound"):] and "Turkish: fits" in listed     # only the chosen ones
+    assert "numbers from 1 to 5" in said
     assert len(kept("edited_a.mkv")) == 2 and "tur" in kept("edited_a.mkv")
 
-    said_by(monkeypatch, capsys, 4, many, "3")
+    said_by(monkeypatch, capsys, 4, many, "4")
     assert kept("a.mp4") == ["fra"]
-    said_by(monkeypatch, capsys, 4, many, "0")
+    assert "Reading the sound" not in said_by(monkeypatch, capsys, 4, many, "0")
     assert kept("a (2).mp4") == []
     before = sorted(tmp_path.iterdir())
     assert "Nothing was written" in said_by(monkeypatch, capsys, 4, many, "q")
@@ -408,20 +426,24 @@ def test_every_language_inside_is_checked_and_corrected(movie, tmp_path, monkeyp
     assert re.search(r"Correcting French: [23]\.\d+ s too late", said) and "Correcting Turkish" not in said
     assert off("a.mp4")["fra"] == off("a.mp4")["tur"] == 0
     monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", True)
-    said = said_by(monkeypatch, capsys, 1, video, srt, "1,2")
-    assert "does not match the speech" in said and "too few lines to check" in said
-    assert "late; will be corrected" in said
+    said = said_by(monkeypatch, capsys, 2, video, "", "1,3")                # checking only the chosen ones
+    assert re.search(r"English +not available", said) and "Track 1 (Turkish): fits" in said
+    assert "Track 4 (Italian): has fewer than" in said and "Track 2" not in said
+    said = said_by(monkeypatch, capsys, 1, video, "", "")                   # all: what cannot be corrected is kept
+    assert "Spanish: does not match the speech; kept" in said and "Italian: too few lines" in said
+    (tmp_path / "edited_a.mkv").unlink()
+    said_by(monkeypatch, capsys, 1, video, srt, "2,3")
     assert off("edited_a.mkv") == {"deu": 0, "fra": 0}
     (tmp_path / "edited_a.mkv").unlink()
-    said_by(monkeypatch, capsys, 1, video, "", "1,4")                       # no file: only the tracks inside
+    said_by(monkeypatch, capsys, 1, video, "", "1,2")                       # no file: only the tracks inside
     assert off("edited_a.mkv") == {"fra": 0, "tur": 0}
     (tmp_path / "edited_a.mkv").unlink()
-    said_by(monkeypatch, capsys, 3, tmp_path, "1")
+    said_by(monkeypatch, capsys, 3, tmp_path, "2")
     assert off("edited_a.mkv") == {"fra": 0}
     # The title and the flags of a corrected track are kept; a track left out of the choice is not touched.
     (tmp_path / "good").mkdir()
     media.write_video(media.inspect(movie), tmp_path / "good" / "b.mkv", [(right, "tur")])
-    assert "nothing to correct" in said_by(monkeypatch, capsys, 1, tmp_path / "good" / "b.mkv", "")
+    assert "Nothing to add or correct" in said_by(monkeypatch, capsys, 1, tmp_path / "good" / "b.mkv", "")
     marked = tmp_path / "good" / "c.mkv"
     subprocess.run([media._tool("ffmpeg"), "-v", "error", "-i", video, "-map", "0", "-c", "copy", "-disposition:s:1",
                     "hearing_impaired", "-metadata:s:s:1", "title=SDH", marked], check=True)
@@ -437,8 +459,8 @@ def test_choice_is_remembered_in_a_folder(movie, tmp_path, monkeypatch, capsys):
     for name in ("e1", "e2"):
         media.write_video(media.inspect(movie), tmp_path / f"{name}.mkv", [(lines(1), "tur"), (lines(1), "fra")])
         (tmp_path / f"{name}.en.srt").write_text(timing.format_srt(undo(lines(1), 1, -3)))
-    said = said_by(monkeypatch, capsys, 3, tmp_path, "1,3")             # asked once, for the first episode
-    assert "as you chose before: English, Turkish" in said
+    said = said_by(monkeypatch, capsys, 3, tmp_path, "1,2")             # asked once, for the first episode
+    assert "you chose before: English, Turkish" in said
     for name in ("e1", "e2"):
         assert [t["language"] for t in media.inspect(tmp_path / f"edited_{name}.mkv")["subtitle"]] == ["eng", "tur"]
 
