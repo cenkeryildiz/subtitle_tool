@@ -134,7 +134,8 @@ def inspect(video):
         if kind in info and not s.get("disposition", {}).get("attached_pic"):
             info[kind].append({"index": s["index"], "codec": s.get("codec_name", "unknown"),
                                "language": language_code(s.get("tags", {}).get("language")),
-                               "title": s.get("tags", {}).get("title", ""),
+                               # MP4 keeps the title as "name", and so does an MKV made from one.
+                               "title": next((s["tags"][k] for k in ("title", "name", "NAME") if s.get("tags", {}).get(k)), ""),
                                "flags": {k for k, on in s.get("disposition", {}).items() if on},
                                "channels": s.get("channels", 0), "layout": s.get("channel_layout", ""),
                                "start": float(s.get("start_time") or 0)})
@@ -255,10 +256,7 @@ def write_video(info, output, new_subtitles=(), keep=None, labels=None, correcte
         if bad:
             raise MediaError(f"MP4 cannot hold this movie's video format ({bad[0]}) without re-encoding it.",
                              "Keep it as MKV (OUTPUT_FORMAT = \"mkv\") and play it in VLC.")
-        pictures = [t for t in kept if t["codec"] not in TEXT_SUBTITLES]
-        if pictures:
-            notes.append(f"{len(pictures)} picture-based subtitle track(s) left out: MP4 cannot hold them.")
-            kept = [t for t in kept if t not in pictures]
+        kept = [t for t in kept if t["codec"] in TEXT_SUBTITLES]        # MP4 cannot hold the others
     needed, free = info["path"].stat().st_size * 1.1 + 50e6, shutil.disk_usage(output.parent).free
     if free < needed:
         raise MediaError(f"Not enough free space in {output.parent}: "
@@ -294,13 +292,14 @@ def write_video(info, output, new_subtitles=(), keep=None, labels=None, correcte
             i, language = t["index"], labels.get(t["index"], t["language"])
             if i in corrected:
                 maps += ["-map", f"{len(new_subtitles) + replaced.index(i) + 1}:0"]
-                codecs += [f"-metadata:s:s:{n}", f"title={t['title']}"]
             else:
                 maps += ["-map", f"0:{i}"]
                 if not mp4 and t["codec"] == "mov_text":
                     codecs += [f"-c:s:{n}", "srt"]
             if language and (i in corrected or i in labels):
                 codecs += [f"-metadata:s:s:{n}", f"language={language}"]
+            # Without a title, VLC on the iPhone shows only "Track 1", even when the language is set.
+            codecs += [f"-metadata:s:s:{n}", f"title={t['title'] or LANGUAGE_NAMES.get(language, language or '')}"]
             flags = set(t["flags"])
             if new_subtitles or keep is not None:
                 flags = flags - {"default"} | ({"default"} if n == 0 else set())

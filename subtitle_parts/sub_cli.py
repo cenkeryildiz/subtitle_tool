@@ -39,7 +39,7 @@ def _check_settings():
     except (LookupError, TypeError):
         raise media.MediaError(f"FALLBACK_ENCODING{where} is not a known encoding: {cfg.FALLBACK_ENCODING!r}.",
                                'Use "cp1254" for Turkish or "cp1252" for Western European files.') from None
-    for name in ("REMOVE_DUPLICATE_LINES", "REMOVE_UNMATCHED_LINES"):
+    for name in ("SHOW_OTHER_LANGUAGES", "REMOVE_DUPLICATE_LINES", "REMOVE_UNMATCHED_LINES"):
         if not isinstance(getattr(cfg, name), bool):
             raise media.MediaError(f"{name}{where} is {getattr(cfg, name)!r}.", "Set it to True or False, without quotes.")
     first = cfg.FIRST_LANGUAGES
@@ -380,6 +380,19 @@ def _picked(answer, count):
     return sorted(picked)
 
 
+def _my_languages(tracks, new, languages):
+    """The tracks in the user's languages, and the names of the other languages.
+
+    Tracks of unknown language stay, and so does everything when none is in the user's languages.
+    """
+    language = lambda t: languages.get(t["index"], t["language"])
+    mine = {*cfg.FIRST_LANGUAGES, *(code for _, _, code in new)}        # a file the user gives is wanted too
+    if cfg.SHOW_OTHER_LANGUAGES or not (new or any(language(t) in mine for t in tracks)):
+        return tracks, []
+    others = [t for t in tracks if language(t) and language(t) not in mine]
+    return [t for t in tracks if t not in others], sorted({_language_name(language(t)) for t in others})
+
+
 def _choose(tracks, new, texts, languages, question, before=None):
     """List the subtitles and let the user pick: (new ones, track indexes), or None if cancelled.
 
@@ -387,8 +400,12 @@ def _choose(tracks, new, texts, languages, question, before=None):
     before remembers the answers in folder mode, so the same subtitles are not
     asked about again for every episode.
     """
+    tracks, hidden = _my_languages(tracks, new, languages)
+    if hidden:
+        print(f"  Left out: {', '.join(hidden)}. To see them, set SHOW_OTHER_LANGUAGES = True in Config_Subtitles.py.")
+    everything = [t["index"] for t in tracks] if hidden else None
     if not cfg.ASK_WHICH_SUBTITLES or len(new) + len(tracks) < 2:
-        return new, None
+        return new, everything
 
     rows = [(language, "", f"separate file: {path.name}", ("new", n)) for n, (path, _, language) in enumerate(new)]
     for t in tracks:
@@ -432,7 +449,7 @@ def _choose(tracks, new, texts, languages, question, before=None):
         for n, k in enumerate(known):
             before[k] = n in picked
     if len(picked) == len(rows):
-        return new, None
+        return new, everything
     ids = [rows[n][3] for n in picked]
     return [new[n] for kind, n in ids if kind == "new"], [n for kind, n in ids if kind == "old"]
 
@@ -447,7 +464,10 @@ def _make(info, output, files=(), before=None, convert=False):
     keep_old = cfg.KEEP_EXISTING_SUBTITLES or not (files or convert)
     tracks = info["subtitle"] if keep_old else []
     if output.suffix.lower() == ".mp4":
-        tracks = [t for t in tracks if t["codec"] in media.TEXT_SUBTITLES]      # MP4 cannot hold the others
+        pictures = [t for t in tracks if t["codec"] not in media.TEXT_SUBTITLES]
+        tracks = [t for t in tracks if t not in pictures]
+        if pictures:
+            print(f"  Note: {len(pictures)} picture-based subtitle track(s) left out: MP4 cannot hold them.")
     chosen = _choose(tracks, new, texts, languages, "Which ones to keep?", before)
     if chosen is None:
         return "stopped by you"

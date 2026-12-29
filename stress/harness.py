@@ -31,7 +31,7 @@ def settings(**changes):
     values = dict(MOVIE_FILE=None, SUBTITLE_FILE=None, MOVIE_FOLDER=None, SUBTITLE_FOLDER=None, OUTPUT_DIR=None,
                   OUTPUT_FORMAT="mkv", ASK_WHICH_SUBTITLES=True, KEEP_EXISTING_SUBTITLES=True,
                   NAME_UNLABELLED_TRACKS=True, FALLBACK_LANGUAGE="eng", FALLBACK_ENCODING="cp1254",
-                  FIRST_LANGUAGES=("eng", "tur"), REMOVE_DUPLICATE_LINES=True, REMOVE_UNMATCHED_LINES=False)
+                  FIRST_LANGUAGES=("eng", "tur"), SHOW_OTHER_LANGUAGES=True, REMOVE_DUPLICATE_LINES=True, REMOVE_UNMATCHED_LINES=False)
     for name, value in (values | changes).items():
         setattr(cfg, name, value)
 

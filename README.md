@@ -28,7 +28,7 @@ The menu has four options:
 3. Do a whole folder. `Movie.mkv` is paired with `Movie.srt` or `Movie.en.srt`.
 4. Convert MP4 to MKV, or MKV to MP4.
 
-Files can be dragged into the terminal. The tool lists the subtitles inside the video and the separate files, English and Turkish first, and asks which ones to keep. It then checks the chosen ones against the sound and corrects those that are off in the new video.
+Every track with a known language gets a title, because VLC otherwise shows it as "Track 1". Files can be dragged into the terminal. The tool lists the English and Turkish subtitles inside the video, and the separate files, and asks which ones to keep. Other languages are left out of the new video unless `SHOW_OTHER_LANGUAGES` is on. They are also listed when the video has no English or Turkish subtitles and no separate file is added. Tracks whose language is unknown are always listed. It then checks the chosen ones against the sound and corrects those that are off in the new video.
 
 The original files are never changed, and the picture is never re-encoded. New videos are saved as `edited_<name>`.
 
@@ -78,11 +78,12 @@ Paths and settings are at the top of `Config_Subtitles.py`. A path left as `None
 | Setting | Default | Meaning |
 |---|---|---|
 | `OUTPUT_FORMAT` | `"mkv"` | `"mkv"` for VLC, `"mp4"` for Apple's own apps |
-| `ASK_WHICH_SUBTITLES` | `True` | ask which subtitles to keep; `False` keeps them all |
-| `FIRST_LANGUAGES` | `("eng", "tur")` | listed first, above the other languages |
+| `ASK_WHICH_SUBTITLES` | `True` | ask which subtitles to keep; `False` keeps all that would be listed |
+| `FIRST_LANGUAGES` | `("eng", "tur")` | your languages, as three-letter codes |
+| `SHOW_OTHER_LANGUAGES` | `False` | `False` uses only your languages; `True` lists the others too, below yours |
 | `REMOVE_DUPLICATE_LINES` | `True` | remove or merge second copies of lines that the sound shows are said once |
 | `REMOVE_UNMATCHED_LINES` | `False` | leave out lines of scenes the movie does not have, and lines before its start or after its end |
-| `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video |
+| `KEEP_EXISTING_SUBTITLES` | `True` | keep the tracks already inside the video, in the languages chosen above |
 | `NAME_UNLABELLED_TRACKS` | `True` | write the language on tracks that have none |
 | `FALLBACK_LANGUAGE` | `"eng"` | used when the language cannot be recognised |
 | `FALLBACK_ENCODING` | `"cp1254"` | for old subtitle files that are not Unicode |

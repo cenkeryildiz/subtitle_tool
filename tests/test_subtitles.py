@@ -25,6 +25,7 @@ def no_saved_paths(monkeypatch):
         monkeypatch.setattr(cfg, name, None)
     monkeypatch.setattr(cfg, "OUTPUT_FORMAT", "mkv")
     monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", False)
+    monkeypatch.setattr(cfg, "SHOW_OTHER_LANGUAGES", True)
     monkeypatch.setattr(cfg, "KEEP_EXISTING_SUBTITLES", True)
     monkeypatch.setattr(cfg, "REMOVE_DUPLICATE_LINES", True)
     monkeypatch.setattr(cfg, "REMOVE_UNMATCHED_LINES", False)
@@ -239,6 +240,43 @@ def test_menu_merge_convert_and_folder(movie, tmp_path, monkeypatch, capsys):
 
     assert {p: p.read_bytes() for p in before} == before
     assert not list(tmp_path.glob(".*"))
+
+
+def test_kept_tracks_are_named(movie, tmp_path):
+    """VLC on the iPhone shows a track without a title as "Track 1"."""
+    srt, source = tmp_path / "a.srt", tmp_path / "a.mkv"
+    srt.write_text(timing.format_srt(lines(1)))
+    media._run("ffmpeg", "-i", movie, "-i", srt, "-i", srt, "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c", "copy",
+               "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=tur", "-metadata:s:s:1", "title=Forced", source, about="a")
+    info = media.inspect(source)
+    last = info["subtitle"][2]["index"]
+    for kind in ("mp4", "mkv"):         # the MKV is made from the MP4: names survive both ways
+        path, _ = media.write_video(info, tmp_path / f"b.{kind}", labels={last: "fra"} if kind == "mp4" else None,
+                                    corrected={info["subtitle"][0]["index"]: lines(1)})
+        info = media.inspect(path)
+        assert [t["title"] for t in info["subtitle"]] == ["English", "Forced", "French"]
+
+
+def test_only_my_languages(movie, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cfg, "SHOW_OTHER_LANGUAGES", False)
+    srt, source = tmp_path / "a.srt", tmp_path / "a.mkv"
+    srt.write_text(timing.format_srt(lines(1)))
+    codes = ("fra", "eng", "deu", "tur")
+    media._run("ffmpeg", "-i", movie, *["-i", srt] * 4, *[x for n in range(5) for x in ("-map", n)], "-c", "copy",
+               *[x for n, c in enumerate(codes) for x in (f"-metadata:s:s:{n}", f"language={c}")], source, about="a")
+    kept = lambda name: [t["language"] for t in media.inspect(tmp_path / name)["subtitle"]]
+    run_menu(monkeypatch, 4, source)                                    # without the question
+    assert kept("a.mp4") == ["eng", "tur"] and "Left out: French, German." in capsys.readouterr().out
+    monkeypatch.setattr(cfg, "ASK_WHICH_SUBTITLES", True)
+    run_menu(monkeypatch, 4, source, "")                                # Enter = all that are listed
+    run_menu(monkeypatch, 4, source, "2")
+    assert kept("a (2).mp4") == ["eng", "tur"] and kept("a (3).mp4") == ["tur"]
+
+    track = lambda n, code: {"index": n, "language": code}
+    pick = lambda codes, new=(): [t["language"] for t in cli._my_languages([track(n, c) for n, c in enumerate(codes)], new, {})[0]]
+    assert pick(["fra", "deu"]) == ["fra", "deu"]                       # none of mine: nothing is hidden
+    assert pick(["fra", None, "eng"]) == [None, "eng"]                  # unknown: the user decides
+    assert pick(["fra", "deu", "eng"], [(srt, [], "fra")]) == ["fra", "eng"]
 
 
 def test_paths_from_settings(movie, tmp_path, monkeypatch, capsys):
